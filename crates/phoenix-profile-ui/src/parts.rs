@@ -1,7 +1,7 @@
-use gpui::{AnyElement, Div, FontWeight, Pixels, Point, SharedString, div, img, prelude::*, px};
+use gpui::{AnyElement, Div, FontWeight, Pixels, Point, SharedString, div, img, prelude::*, px, svg};
 use phoenix_backend::types::presence::{Activity, ActivityKind, Badge, Profile};
 use phoenix_model::{Id, ImageRef};
-use phoenix_theme::{c, generated::idx, tok, z};
+use phoenix_theme::{c, generated::idx, icons, tok, z};
 
 thread_local! {
     static ROW_ANCHORS: std::cell::RefCell<std::collections::HashMap<u64, gpui::Bounds<Pixels>>> = std::cell::RefCell::new(std::collections::HashMap::new());
@@ -121,20 +121,125 @@ pub fn activity_header(a: &Activity) -> Option<SharedString> {
     })
 }
 
+pub fn activity_art(a: &Activity, fallback_art: Option<&SharedString>, size_px: f32, ring_bg: gpui::Hsla) -> AnyElement {
+    use phoenix_ui_kit::tooltip::Tipped as _;
+    let main_url = a.image.as_ref().or(fallback_art).or(a.small_image.as_ref());
+    let promoted_small = a.image.is_none() && fallback_art.is_none() && a.small_image.is_some();
+    let badge_url = (!promoted_small).then_some(a.small_image.as_ref()).flatten();
+
+    if let Some(u) = main_url {
+        let main_tip = if promoted_small { a.small_text.as_ref() } else { a.large_text.as_ref() };
+        let bs = if size_px >= 56. { 24. } else { 20. };
+        let mut box_el = div()
+            .relative()
+            .size(z(size_px))
+            .flex_none()
+            .child(img(u.clone()).size_full().rounded(z(8.)).object_fit(gpui::ObjectFit::Cover));
+        if let Some(tip_text) = main_tip.filter(|t| !t.trim().is_empty()) {
+            box_el = box_el.tip(tip_text.clone());
+        }
+        if let Some(su) = badge_url {
+            let mut badge = div()
+                .absolute()
+                .right(z(-3.))
+                .bottom(z(-3.))
+                .size(z(bs))
+                .rounded_full()
+                .bg(ring_bg)
+                .p(z(2.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(img(su.clone()).size_full().rounded_full().object_fit(gpui::ObjectFit::Cover));
+            if let Some(st) = a.small_text.as_ref().filter(|t| !t.trim().is_empty()) {
+                badge = badge.tip(st.clone());
+            }
+            box_el = box_el.child(badge);
+        }
+        return box_el.into_any_element();
+    }
+
+    div()
+        .size(z(size_px))
+        .rounded(z(8.))
+        .flex_none()
+        .bg(c(tok(idx::BACKGROUND_MOD_SUBTLE)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(svg().path(icons::path(crate::dm_panel::timer_icon(a))).size(z((size_px * 0.45).round())).text_color(c(tok(idx::ICON_MUTED))))
+        .into_any_element()
+}
+
+pub fn activity_progress_bar(elapsed: i64, duration: i64, frac: f32) -> Div {
+    let label = |secs: i64| {
+        div()
+            .text_size(z(11.))
+            .line_height(z(14.))
+            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+            .text_color(c(tok(idx::TEXT_DEFAULT)))
+            .flex_none()
+            .whitespace_nowrap()
+            .child(crate::dm_panel::timer_text(secs))
+    };
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(z(6.))
+        .child(label(elapsed))
+        .child(
+            div()
+                .flex_1()
+                .min_w(z(24.))
+                .h(z(3.))
+                .rounded(z(2.))
+                .bg(c(tok(idx::BACKGROUND_MOD_NORMAL)))
+                .overflow_hidden()
+                .child(div().h_full().rounded(z(2.)).min_w(z(3.)).w(gpui::relative(frac.clamp(0., 1.))).bg(c(tok(idx::INTERACTIVE_TEXT_ACTIVE)))),
+        )
+        .child(label(duration))
+}
+
+pub fn activity_elapsed_badge(a: &Activity, secs: i64) -> Div {
+    let green = c(tok(idx::TEXT_FEEDBACK_POSITIVE));
+    div()
+        .flex()
+        .items_center()
+        .gap(z(4.))
+        .min_w_0()
+        .max_w_full()
+        .overflow_hidden()
+        .child(svg().path(icons::path(crate::dm_panel::timer_icon(a))).size(z(12.)).flex_none().text_color(green))
+        .child(
+            div()
+                .text_size(z(12.))
+                .line_height(z(16.))
+                .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+                .text_color(green)
+                .whitespace_nowrap()
+                .child(crate::dm_panel::timer_text(secs)),
+        )
+}
+
 pub fn activity_block(a: &Activity, big: bool, bot: bool) -> Option<AnyElement> {
     let title = activity_header(a)?;
-    let (line1, mut lines) = activity_lines(a);
-    if let Some(start) = a.start.filter(|_| !bot) {
-        let mins = (chrono::Utc::now().timestamp_millis() - start).max(0) / 60_000;
-        lines.push(if mins >= 60 { format!("{}:{:02}:00", mins / 60, mins % 60) } else { format!("{mins}:00") }.into());
-    }
+    let (line1, lines) = activity_lines(a);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let prog = (!bot).then(|| crate::dm_panel::progress(a, now_ms)).flatten();
+    let timer = a
+        .start
+        .filter(|_| !bot && prog.is_none() && a.kind != ActivityKind::Streaming)
+        .map(|start| activity_elapsed_badge(a, (now_ms - start).max(0) / 1000));
     let s = if big { 60. } else { 48. };
-    let art: Option<AnyElement> = (!bot).then(|| match &a.image {
-        Some(u) => img(u.clone()).size(z(s)).rounded(z(8.)).flex_none().into_any_element(),
-        None => div().size(z(s)).rounded(z(8.)).flex_none().bg(c(tok(idx::BACKGROUND_MOD_NORMAL))).into_any_element(),
-    });
+    let ring_bg = c(tok(idx::USER_PROFILE_OVERLAY_BACKGROUND_HOVER));
+    let art = (!bot).then(|| activity_art(a, None, s, ring_bg));
     Some(
         div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap(z(8.))
@@ -145,6 +250,10 @@ pub fn activity_block(a: &Activity, big: bool, bot: bool) -> Option<AnyElement> 
             .border_color(c(tok(idx::BORDER_SUBTLE)))
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .text_size(z(12.))
                     .line_height(z(16.))
                     .font_weight(FontWeight::MEDIUM)
@@ -154,35 +263,57 @@ pub fn activity_block(a: &Activity, big: bool, bot: bool) -> Option<AnyElement> 
             )
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .gap(z(if big { 12. } else { 8. }))
                     .items_center()
                     .children(art)
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
                             .gap(z(4.))
-                            .when_some(line1, |d, l| {
-                                d.child(
-                                    div()
-                                        .text_size(z(14.))
-                                        .line_height(z(18.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(c(tok(idx::TEXT_STRONG)))
-                                        .text_ellipsis()
-                                        .child(l),
-                                )
-                            })
-                            .children(lines.into_iter().map(|l| {
+                            .child(
                                 div()
-                                    .text_size(z(12.))
-                                    .line_height(z(16.))
-                                    .text_color(c(tok(idx::TEXT_DEFAULT)))
-                                    .text_ellipsis()
-                                    .child(l)
-                            })),
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .when_some(line1, |d, l| {
+                                        d.child(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_size(z(14.))
+                                                .line_height(z(18.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(c(tok(idx::TEXT_STRONG)))
+                                                .text_ellipsis()
+                                                .child(l),
+                                        )
+                                    })
+                                    .children(lines.into_iter().map(|l| {
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_size(z(12.))
+                                            .line_height(z(16.))
+                                            .text_color(c(tok(idx::TEXT_DEFAULT)))
+                                            .text_ellipsis()
+                                            .child(l)
+                                    })),
+                            )
+                            .children(timer)
+                            .children(prog.map(|(e, d, f)| activity_progress_bar(e, d, f))),
                     ),
             )
             .into_any_element(),
@@ -463,23 +594,31 @@ pub fn mutual_tab_label<N: PartialEq + Default + std::fmt::Display>(n: N, none: 
 
 fn activity_lines(a: &Activity) -> (Option<SharedString>, Vec<SharedString>) {
     let listening = a.kind == ActivityKind::Listening;
+    let non_empty = |s: &Option<SharedString>| s.as_ref().map(|x| x.trim()).filter(|x| !x.is_empty()).map(|x| SharedString::from(x.to_owned()));
+    let details = non_empty(&a.details);
+    let state = non_empty(&a.state);
     let line1 = if listening || a.kind == ActivityKind::Streaming {
-        a.details.clone().or_else(|| Some(a.name.clone()))
+        details.clone().or_else(|| Some(a.name.clone()))
     } else {
         Some(a.name.clone())
     };
     let mut lines = Vec::new();
     if listening {
-        if let Some(s) = &a.state {
-            lines.push(phoenix_i18n::t!("activity.by", s = s));
+        if let Some(s) = state {
+            let artists = s.split("; ").collect::<Vec<_>>().join(", ");
+            lines.push(phoenix_i18n::t!("activity.by", s = artists));
         }
     } else {
-        lines.extend(
-            a.details
-                .clone()
-                .filter(|_| a.kind != ActivityKind::Streaming),
-        );
-        lines.extend(a.state.clone());
+        if a.kind != ActivityKind::Streaming {
+            lines.extend(details);
+        }
+        let party = crate::dm_panel::party_text(a);
+        match (state, party) {
+            (Some(st), Some(p)) => lines.push(SharedString::from(format!("{st} {p}"))),
+            (Some(st), None) => lines.push(st),
+            (None, Some(p)) => lines.push(p),
+            (None, None) => {}
+        }
     }
     (line1, lines)
 }
@@ -655,6 +794,22 @@ mod activity_header_tests {
         a.details = None;
         let (line1, _) = activity_lines(&a);
         assert_eq!(line1.as_deref(), Some("Apple Music"));
+
+        a.state = Some("Artist A; Artist B".into());
+        let (_, lines) = activity_lines(&a);
+        assert_eq!(lines, vec![phoenix_i18n::t!("activity.by", s = "Artist A, Artist B")]);
+
+        let playing = Activity {
+            kind: ActivityKind::Playing,
+            name: "Game".into(),
+            details: Some("   ".into()),
+            state: Some("In Lobby".into()),
+            party_size: Some((2, 4)),
+            ..Default::default()
+        };
+        let (p1, plines) = activity_lines(&playing);
+        assert_eq!(p1.as_deref(), Some("Game"));
+        assert_eq!(plines, vec![gpui::SharedString::from(format!("In Lobby {}", phoenix_i18n::t!("activity.party_of", n = 2, max = 4)))]);
     }
 }
 

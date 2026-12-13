@@ -217,7 +217,7 @@ pub(super) fn resend(s: &Arc<super::Session>) {
 fn send_with(s: &Arc<super::Session>, force: bool) {
     let p = {
         let mut l = s.presence.lock();
-       (l.idle_since, l.afk) = effective_idle(
+        (l.idle_since, l.afk) = effective_idle(
             IDLE_SINCE.load(Ordering::Relaxed),
             AFK.load(Ordering::Relaxed),
             LOCKED_SINCE.load(Ordering::Relaxed),
@@ -225,6 +225,7 @@ fn send_with(s: &Arc<super::Session>, force: bool) {
         l.rpc = RPC.lock().clone();
         l.payload(now_ms(), |e| emoji_animated(&s.cache, e))
     };
+    emit_local(s, &p);
     let gate = SENT.lock().gate(&p, force, Instant::now());
     match gate {
         Gate::Send => {
@@ -315,7 +316,18 @@ fn settings_update(data: &Value) -> Option<(Vec<u8>, bool)> {
     Some((raw, data.get("partial").and_then(Value::as_bool).unwrap_or(false)))
 }
 
-pub(super) fn set_rpc(s: &Arc<super::Session>, socket_id: String, act: Option<Value>) {
+fn emit_local(s: &Arc<super::Session>, p: &UpdatePresence) {
+    let Some(inner) = s.inner.upgrade() else { return };
+    let Some(me) = s.cache.current_user().map(|u| crate::convert::id(u.id)) else { return };
+    let activities = crate::presence_parse::parse_activities(&p.activities);
+    inner.emit(phoenix_backend::backend::AppEvent::Activities { user: me, activities });
+}
+
+pub(super) fn rpc_snapshot() -> Vec<(String, Value)> {
+    RPC.lock().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+pub(super) fn set_rpc(inner: &Arc<super::Inner>, socket_id: String, act: Option<Value>) {
     let changed = {
         let mut map = RPC.lock();
         match act {
@@ -323,23 +335,20 @@ pub(super) fn set_rpc(s: &Arc<super::Session>, socket_id: String, act: Option<Va
             None => map.remove(&socket_id).is_some(),
         }
     };
-    if changed {
-        send(s);
+    if changed && let Some(s) = inner.session.lock().clone() {
+        send(&s);
     }
 }
 
-pub(super) fn clear_rpc(s: &Arc<super::Session>) {
+pub(super) fn clear_rpc_prefix(inner: &Arc<super::Inner>, prefix: &str) {
     let changed = {
         let mut map = RPC.lock();
-        if map.is_empty() {
-            false
-        } else {
-            map.clear();
-            true
-        }
+        let before = map.len();
+        map.retain(|k, _| !k.starts_with(prefix));
+        map.len() != before
     };
-    if changed {
-        send(s);
+    if changed && let Some(s) = inner.session.lock().clone() {
+        send(&s);
     }
 }
 
