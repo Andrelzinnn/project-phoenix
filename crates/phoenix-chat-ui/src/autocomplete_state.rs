@@ -30,6 +30,9 @@ pub trait AutocompleteHost: AppHost + phoenix_host::SharedHost {
     fn ac_load_sticker_packs(&mut self, cx: &mut Context<Self>);
     fn ac_insertion(&self, raw: String) -> String;
     fn ac_sync_area(&mut self, area: &gpui::Entity<gpui_component::input::TextareaState>, cx: &mut Context<Self>);
+    fn ac_take_reply(&mut self) -> Option<(Id, bool)> {
+        None
+    }
 }
 
 pub const MAX: usize = 10;

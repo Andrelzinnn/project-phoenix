@@ -37,7 +37,8 @@ pub fn load_packs<H: PickerHost>(app: &mut H, cx: &mut Context<H>) {
 
 fn send<H: PickerHost>(app: &mut H, id: Id, window: &mut gpui::Window, cx: &mut Context<H>) {
     let Some(ch) = app.selected_channel() else { return };
-    crate::frame::detach(app.backend().send_sticker(ch, id), cx);
+    let reply = app.picker_take_reply();
+    crate::frame::detach(app.backend().send_sticker(ch, id, reply), cx);
     crate::control::close(app, window, cx);
 }
 

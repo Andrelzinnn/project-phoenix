@@ -1602,8 +1602,8 @@ impl Backend for DiscordBackend {
             Ok(())
         })
     }
-    fn send_sticker(&self, channel: Id, sticker: Id) -> BoxFuture<()> {
-        self.with_session(move |_, s| expressions::send_sticker(s, channel, sticker))
+    fn send_sticker(&self, channel: Id, sticker: Id, reply: Option<(Id, bool)>) -> BoxFuture<()> {
+        self.with_session(move |_, s| expressions::send_sticker(s, channel, sticker, reply))
     }
     fn greet(&self, channel: Id, guild: Option<Id>, msg: Id, sticker: Id) -> BoxFuture<()> {
         self.with_session(move |_, s| expressions::greet(s, channel, guild, msg, sticker))

@@ -379,7 +379,7 @@ pub trait Backend: Send + Sync + 'static {
     fn stop_ringing(&self, _channel: Id) -> BoxFuture<()> {
         Box::pin(async { Ok(()) })
     }
-    fn send_sticker(&self, _channel: Id, _sticker: Id) -> BoxFuture<()> {
+    fn send_sticker(&self, _channel: Id, _sticker: Id, _reply: Option<(Id, bool)>) -> BoxFuture<()> {
         Box::pin(async { Err(BackendError(phoenix_i18n::t!("backend.stickers_unavailable").to_string())) })
     }
     fn greet(&self, _channel: Id, _guild: Option<Id>, _msg: Id, _sticker: Id) -> BoxFuture<()> {

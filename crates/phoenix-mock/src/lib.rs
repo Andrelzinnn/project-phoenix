@@ -658,7 +658,7 @@ impl MockBackend {
         })
     }
 
-    fn push_sticker(&self, channel: Id, sticker: Id) -> BoxFuture<()> {
+    fn push_sticker(&self, channel: Id, sticker: Id, reply: Option<(Id, bool)>) -> BoxFuture<()> {
         let Ok(mut i) = self.inner.lock() else {
             return Box::pin(async { Err(BackendError("poisoned".into())) });
         };
@@ -668,6 +668,7 @@ impl MockBackend {
             channel,
             author: ME,
             timestamp: now(),
+            reply_to: reply.map(|(id, _)| id),
             attachments: vec![Attachment {
                 url: phoenix_media::lottie::url(sticker.0),
                 width: 160,
@@ -1299,11 +1300,11 @@ impl Backend for MockBackend {
         let v = crate::showcase::emoji_source(emoji.0);
         Box::pin(async move { Ok(v) })
     }
-    fn send_sticker(&self, channel: Id, sticker: Id) -> BoxFuture<()> {
-        self.push_sticker(channel, sticker)
+    fn send_sticker(&self, channel: Id, sticker: Id, reply: Option<(Id, bool)>) -> BoxFuture<()> {
+        self.push_sticker(channel, sticker, reply)
     }
     fn greet_wave(&self, channel: Id, sticker: Id) -> BoxFuture<()> {
-        self.push_sticker(channel, sticker)
+        self.push_sticker(channel, sticker, None)
     }
     fn sticker_json(&self, sticker: Id, guild: bool) -> BoxFuture<serde_json::Value> {
         let v = crate::showcase::sticker_json(sticker.0, guild);
@@ -2660,5 +2661,15 @@ mod tests {
         let b = MockBackend::new();
         let w = phoenix_api::rest::guard::GuardedWrite::change_password("a", "b");
         assert!(futures::executor::block_on(phoenix_backend::backend::Backend::guarded_write(&b, w)).is_err());
+    }
+
+    #[test]
+    fn send_sticker_preserves_reply_to_in_mock_history() {
+        let b = MockBackend::synchronous();
+        let ch = wave_dm();
+        futures::executor::block_on(b.send_sticker(ch, Id(749054660769218631), Some((Id(555), false)))).unwrap();
+        let i = b.inner.lock().unwrap();
+        let last = i.history.get(&ch).and_then(|h| h.last()).unwrap();
+        assert_eq!(last.reply_to, Some(Id(555)));
     }
 }

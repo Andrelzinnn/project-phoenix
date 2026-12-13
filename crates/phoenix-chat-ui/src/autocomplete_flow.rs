@@ -175,14 +175,15 @@ pub fn refresh<H: AutocompleteHost>(app: &mut H, window: &mut Window, cx: &mut C
 pub fn accept<H: AutocompleteHost>(app: &mut H, index: usize, window: &mut Window, cx: &mut Context<H>) {
     let Some(a) = cx.try_global::<Autocomplete>().and_then(|a| a.active.as_ref()) else { return };
     let Some(item) = a.items.get(index).cloned() else { return };
-    let range = a.start..a.end;
-    let area = target(app, a.edit);
+    let (range, edit) = (a.start..a.end, a.edit);
+    let area = target(app, edit);
     let tone = cx.try_global::<Pickers>().map(|p| p.prefs.tone).unwrap_or(0);
     if let (Item::Emoji(pi), true) = (&item, cx.has_global::<Pickers>()) {
         cx.global_mut::<Pickers>().prefs.record(pi);
     }
     if let (Item::Sticker { data, .. }, Some(ch)) = (&item, app.selected_channel()) {
-        phoenix_pickers_ui::frame::detach(app.backend().send_sticker(ch, data.id), cx);
+        let reply = (!edit).then(|| app.ac_take_reply()).flatten();
+        phoenix_pickers_ui::frame::detach(app.backend().send_sticker(ch, data.id, reply), cx);
     }
     let text = match &item {
         Item::Sticker { .. } => String::new(),

@@ -266,4 +266,8 @@ impl phoenix_pickers_ui::host::PickerHost for PhoenixApp {
         self.prefs.local.ui.insert(grid::BURST_EDU_KEY.into(), 1);
         self.prefs.local.save();
     }
+
+    fn picker_take_reply(&mut self) -> Option<(crate::model::Id, bool)> {
+        self.take_composer_reply()
+    }
 }
