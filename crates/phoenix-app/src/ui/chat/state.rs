@@ -322,6 +322,12 @@ impl PhoenixApp {
         cx.notify();
     }
 
+    pub(crate) fn take_composer_reply(&mut self) -> Option<(Id, bool)> {
+        let id = self.composing.replying_to.take()?;
+        let mention = self.chat.reply_mention;
+        self.chat.reply_mention = true;
+        Some((id, mention))
+    }
 }
 
 impl ChatStateHost for PhoenixApp {

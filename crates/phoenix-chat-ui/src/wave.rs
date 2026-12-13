@@ -125,7 +125,7 @@ pub fn send_wave<H: WaveHost>(app: &mut H, ch: Id, from_row: bool, cx: &mut Cont
     if from_row {
         app.open_wave_channel(ch, cx);
     }
-    let fut = if from_row { app.backend().send_sticker(ch, Id(WAVE_STICKER)) } else { app.backend().greet_wave(ch, Id(WAVE_STICKER)) };
+    let fut = if from_row { app.backend().send_sticker(ch, Id(WAVE_STICKER), None) } else { app.backend().greet_wave(ch, Id(WAVE_STICKER)) };
     cx.spawn(async move |this, cx| {
         let r = fut.await;
         this.update(cx, |a, cx| {

@@ -142,9 +142,24 @@ pub(super) async fn gif_search(s: Arc<Session>, q: String) -> Result<Vec<GifItem
     Ok(s.rest.gif_search(&q, &locale, PREVIEW).await.map_err(api_err)?.iter().map(gif).collect())
 }
 
-pub(super) async fn send_sticker(s: Arc<Session>, channel: Id, sticker: Id) -> Result<(), BackendError> {
-    let msg = phoenix_api::rest::CreateMessage { sticker_ids: vec![sf(sticker)], ..Default::default() };
-    s.rest.send_message(sf(channel), msg).await.map_err(api_err)?;
+fn sticker_message(
+    channel: Id,
+    guild: Option<phoenix_api::models::Snowflake>,
+    sticker: Id,
+    reply: Option<(Id, bool)>,
+) -> phoenix_api::rest::CreateMessage {
+    let mut msg = phoenix_api::rest::CreateMessage { sticker_ids: vec![sf(sticker)], ..Default::default() };
+    if let Some((r, mention)) = reply {
+        msg = msg.reply_to(sf(channel), sf(r), mention).in_guild(guild);
+    }
+    msg
+}
+
+pub(super) async fn send_sticker(s: Arc<Session>, channel: Id, sticker: Id, reply: Option<(Id, bool)>) -> Result<(), BackendError> {
+    let guild = s.cache.channel(sf(channel)).and_then(|c| c.guild_id);
+    let msg = sticker_message(channel, guild, sticker, reply);
+    let m = s.rest.send_message(sf(channel), msg).await.map_err(api_err)?;
+    s.adapter.lock().mark_read(m.channel_id.0, m.id.0);
     Ok(())
 }
 
@@ -232,7 +247,9 @@ fn search_thread(c: &phoenix_api::models::Channel) -> Option<phoenix_model::Chan
 
 #[cfg(test)]
 mod tests {
-    use super::usable;
+    use super::{sticker_message, usable};
+    use phoenix_api::models::Snowflake;
+    use phoenix_model::Id;
 
     #[test]
     fn role_locked_emojis_need_one_of_their_roles_like_the_emoji_store() {
@@ -240,5 +257,26 @@ mod tests {
         assert!(!usable(&[7u64], None));
         assert!(!usable(&[7u64], Some(&[1, 2])));
         assert!(usable(&[7u64, 9], Some(&[9])));
+    }
+
+    #[test]
+    fn sticker_message_attaches_reply_reference_and_mention_setting() {
+        let plain = sticker_message(Id(10), Some(Snowflake(99)), Id(42), None);
+        assert_eq!(plain.sticker_ids, vec![Snowflake(42)]);
+        assert!(plain.message_reference.is_none());
+        assert!(plain.allowed_mentions.is_none());
+
+        let with_ping = sticker_message(Id(10), Some(Snowflake(99)), Id(42), Some((Id(77), true)));
+        let r1 = with_ping.message_reference.as_ref().unwrap();
+        assert_eq!(r1.channel_id, Some(Snowflake(10)));
+        assert_eq!(r1.message_id, Some(Snowflake(77)));
+        assert_eq!(r1.guild_id, Some(Snowflake(99)));
+        assert!(with_ping.allowed_mentions.is_none());
+
+        let silent = sticker_message(Id(10), None, Id(42), Some((Id(77), false)));
+        let r2 = silent.message_reference.as_ref().unwrap();
+        assert_eq!(r2.message_id, Some(Snowflake(77)));
+        assert_eq!(r2.guild_id, None);
+        assert_eq!(silent.allowed_mentions.as_ref().unwrap()["replied_user"], serde_json::json!(false));
     }
 }

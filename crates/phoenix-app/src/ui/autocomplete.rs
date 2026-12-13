@@ -49,4 +49,8 @@ impl phoenix_chat_ui::autocomplete_state::AutocompleteHost for PhoenixApp {
     fn ac_sync_area(&mut self, area: &Entity<TextareaState>, cx: &mut Context<Self>) {
         crate::ui::chat::rich_input::sync_area(self, area, cx);
     }
+
+    fn ac_take_reply(&mut self) -> Option<(Id, bool)> {
+        self.take_composer_reply()
+    }
 }
