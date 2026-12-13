@@ -239,7 +239,9 @@ pub fn render_status_picker<H: PickerHost>(app: &H, window: &mut Window, cx: &mu
 
 fn send_gif<H: PickerHost>(app: &mut H, gif: &GifItem, window: &mut Window, cx: &mut Context<H>) {
     let Some(ch) = app.selected_channel() else { return };
-    let fut = app.backend().send_message(ch, gif::picked_gif_content(gif), None);
+    let reply = app.picker_take_reply();
+    let nonce = phoenix_backend::rest::messages::make_nonce();
+    let fut = app.backend().send_message_ex(ch, gif::picked_gif_content(gif), reply, Vec::new(), nonce, None);
     detach(fut, cx);
     close(app, window, cx);
 }
