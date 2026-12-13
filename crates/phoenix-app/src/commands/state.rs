@@ -69,8 +69,8 @@ impl App {
         .detach();
     }
 
-    pub(crate) fn refresh_message(&mut self, channel: Id, msg: Id) {
-        self.refresh_row(channel, msg);
+    pub(crate) fn refresh_message(&mut self, channel: Id, msg: Id, cx: &mut Context<Self>) {
+        self.refresh_row(channel, msg, cx);
     }
 }
 
@@ -82,7 +82,7 @@ pub fn on_event(app: &mut App, ev: ParityEvent, cx: &mut Context<App>) {
         }
         ParityEvent::InteractionCreate { nonce, id } => {
             if let Some(p) = crate::ui::chat::command_msg::set_interaction(nonce, id) {
-                app.refresh_message(p.channel, Id(nonce));
+                app.refresh_message(p.channel, Id(nonce), cx);
             }
         }
         ParityEvent::InteractionSuccess { nonce, id: _ } => {
@@ -98,7 +98,7 @@ pub fn on_event(app: &mut App, ev: ParityEvent, cx: &mut Context<App>) {
                 crate::ui::chat::command_msg::set_phase(n, crate::ui::chat::command_msg::Phase::Failed(Some(crate::t!("slash.late", app = app_name).to_string())))
             });
             if let Some(p) = cmd {
-                app.refresh_message(p.channel, Id(nonce.unwrap_or(0)));
+                app.refresh_message(p.channel, Id(nonce.unwrap_or(0)), cx);
             } else if !nonce.is_some_and(|n| crate::ui::chat::slash::autocomplete_failed(n, cx)) {
                 app.parity_toast(crate::t!("interaction.no_response"), cx);
             }
@@ -107,7 +107,7 @@ pub fn on_event(app: &mut App, ev: ParityEvent, cx: &mut Context<App>) {
         ParityEvent::PollVote { channel, message, user, answer, add } => {
             let mine = user == app.me.id;
             if store::update_poll(message, |p| p.apply_gateway_vote(answer, add, mine)) {
-                app.refresh_message(channel, message);
+                app.refresh_message(channel, message, cx);
             }
         }
         ParityEvent::PollVotes { channel, message, votes } => {
@@ -120,7 +120,7 @@ pub fn on_event(app: &mut App, ev: ParityEvent, cx: &mut Context<App>) {
                 }
             });
             if changed {
-                app.refresh_message(channel, message);
+                app.refresh_message(channel, message, cx);
             }
         }
         ParityEvent::Expr { guild, key, op } => {
@@ -181,7 +181,7 @@ pub fn remember_read_mark(app: &mut App, channel: Id) {
     app.parity.read_mark = if unread { app.backend.last_read(channel).map(|m| (channel, m)) } else { None };
 }
 
-pub fn apply_read_mark(app: &mut App, channel: Id) {
+pub fn apply_read_mark(app: &mut App, channel: Id, cx: &mut Context<App>) {
     let Some((ch, last)) = app.parity.read_mark else { return };
     if ch != channel {
         return;
@@ -192,7 +192,7 @@ pub fn apply_read_mark(app: &mut App, channel: Id) {
         && app.chat.unread_marker.is_none()
     {
         app.chat.unread_marker = Some((channel, m));
-        app.refresh_message(channel, m);
+        app.refresh_message(channel, m, cx);
     }
     if app.chat.new_messages.is_none() {
         app.chat.new_messages = app.messages.get(&channel).and_then(|e| unread_since(&e.msgs, last));

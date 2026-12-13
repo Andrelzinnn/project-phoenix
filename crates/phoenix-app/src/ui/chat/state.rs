@@ -143,14 +143,14 @@ impl PhoenixApp {
         self.chat_set_at_bottom(bottom, cx);
     }
 
-    pub fn chat_note_incoming(&mut self, channel: Id, msg_id: Id, own: bool, ts: i64) {
+    pub fn chat_note_incoming(&mut self, channel: Id, msg_id: Id, own: bool, ts: i64, cx: &mut Context<Self>) {
         if own {
             self.lists.message_list.scroll_to_end();
             self.chat.at_bottom = true;
             self.backend.set_chat_at_bottom(true);
             self.chat.new_messages = None;
             if let Some((c, m)) = self.chat.unread_marker.take() {
-                self.refresh_row(c, m);
+                self.refresh_row(c, m, cx);
             }
             let guild = self.channels.get_mut(&channel).filter(|c| c.unread || c.mentions > 0).map(|c| {
                 c.unread = false;
@@ -164,7 +164,7 @@ impl PhoenixApp {
         } else if !self.is_reading_channel(channel) || self.chat.new_messages.is_some() {
             if self.chat.unread_marker.is_none_or(|(c, _)| c != channel) {
                 self.chat.unread_marker = Some((channel, msg_id));
-                self.refresh_row(channel, msg_id);
+                self.refresh_row(channel, msg_id, cx);
             }
             let e = self.chat.new_messages.get_or_insert(NewMessages { count: 0, since: ts, estimated: false });
             e.count += 1;
@@ -174,7 +174,7 @@ impl PhoenixApp {
     pub fn mark_channel_read(&mut self, cx: &mut Context<Self>) {
         self.chat.new_messages = None;
         if let Some((c, m)) = self.chat.unread_marker.take() {
-            self.refresh_row(c, m);
+            self.refresh_row(c, m, cx);
         }
         if let Some(ch) = self.sel.channel {
             let guild = self.channels.get_mut(&ch).map(|c| {
@@ -277,9 +277,9 @@ impl PhoenixApp {
         let last_read = ix.checked_sub(1).map(|p| entry.msgs[p].id).unwrap_or(Id(id.0.saturating_sub(1)));
         let old = self.chat.unread_marker.replace((channel, id));
         if let Some((c, m)) = old {
-            self.refresh_row(c, m);
+            self.refresh_row(c, m, cx);
         }
-        self.refresh_row(channel, id);
+        self.refresh_row(channel, id, cx);
         if let Some(c) = self.channels.get_mut(&channel) {
             c.unread = true;
         }

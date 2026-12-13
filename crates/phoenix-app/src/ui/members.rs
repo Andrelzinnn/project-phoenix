@@ -18,7 +18,7 @@ pub fn on_event(app: &mut PhoenixApp, ev: AppEvent, cx: &mut Context<PhoenixApp>
     match ev {
         AppEvent::MemberListRows { guild, rows } => {
             let old = app.people.lists.insert(guild, rows);
-            if app.sel.guild == Some(guild) && !remeasure_changed_rows(app, guild, old.as_deref()) {
+            if app.sel.guild == Some(guild) && !remeasure_changed_rows(app, guild, old.as_deref(), cx) {
                 sync_server_list(app);
             }
         }
@@ -41,7 +41,7 @@ pub fn on_event(app: &mut PhoenixApp, ev: AppEvent, cx: &mut Context<PhoenixApp>
     true
 }
 
-fn remeasure_changed_rows(app: &mut PhoenixApp, guild: Id, old: Option<&[crate::presence::ListEntry]>) -> bool {
+fn remeasure_changed_rows(app: &mut PhoenixApp, guild: Id, old: Option<&[crate::presence::ListEntry]>, cx: &mut Context<PhoenixApp>) -> bool {
     let (Some(old), None, Some(new)) = (old, host::open_thread(app), app.people.lists.get(&guild)) else {
         return false;
     };
@@ -54,13 +54,16 @@ fn remeasure_changed_rows(app: &mut PhoenixApp, guild: Id, old: Option<&[crate::
         return false;
     }
     app.lists.member_rows.clear();
-    for i in changed {
-        app.lists.member_list.remeasure_items(i..i + 1);
-    }
+    let list = app.lists.member_list.clone();
+    cx.defer(move |_| {
+        for i in changed {
+            list.remeasure_items(i..i + 1);
+        }
+    });
     true
 }
 
-pub fn remeasure_top(app: &mut PhoenixApp) -> bool {
+pub fn remeasure_top(app: &mut PhoenixApp, cx: &mut Context<PhoenixApp>) -> bool {
     let Some(len) = app.sel.guild.and_then(|g| app.list_entries(g)).map(|l| l.len() + 1) else {
         return false;
     };
@@ -68,7 +71,8 @@ pub fn remeasure_top(app: &mut PhoenixApp) -> bool {
         return false;
     }
     app.lists.member_rows.clear();
-    app.lists.member_list.remeasure_items(0..1);
+    let list = app.lists.member_list.clone();
+    cx.defer(move |_| list.remeasure_items(0..1));
     true
 }
 

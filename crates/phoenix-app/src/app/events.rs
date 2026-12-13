@@ -68,7 +68,7 @@ impl PhoenixApp {
                         if ix < e.msgs.len() {
                             e.rendered[ix] = self.render_msg(&e.msgs[ix], ix.checked_sub(1).map(|p| &e.msgs[p]));
                             if selected {
-                                ui::chat::rows::refresh(&self.lists.message_list, ix + 1);
+                                ui::chat::rows::refresh(&self.lists.message_list, ix + 1, cx);
                             }
                         }
                     }
@@ -94,7 +94,7 @@ impl PhoenixApp {
                 if !changed {
                     return;
                 }
-                if !ui::members::remeasure_top(self) {
+                if !ui::members::remeasure_top(self, cx) {
                     self.rebuild_members();
                 }
             }
@@ -104,7 +104,7 @@ impl PhoenixApp {
                     self.members.insert(guild, members);
                     crate::member_index::invalidate(guild);
                     if self.sel.guild == Some(guild) {
-                        if !ui::members::remeasure_top(self) {
+                        if !ui::members::remeasure_top(self, cx) {
                             self.rebuild_members();
                         }
                         ui::sidebar::refresh_rows(self);
@@ -171,7 +171,7 @@ impl PhoenixApp {
                     USERS_GEN.set(USERS_GEN.get() + 1);
                 }
                 let fresh = ev::merge_users(&mut self.users, users);
-                self.rerender_mentions_of(&fresh);
+                self.rerender_mentions_of(&fresh, cx);
             }
             AppEvent::GuildChannels { guild, channels } => {
                 self.set_guild_channels(guild, channels);

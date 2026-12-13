@@ -56,11 +56,11 @@ pub trait ChatActionsHost: ChatStateHost {
         self.messages().get(&channel)?.msgs.iter().find(|m| m.id == id)
     }
 
-    fn refresh_row(&mut self, channel: Id, id: Id) {
+    fn refresh_row(&mut self, channel: Id, id: Id, cx: &mut Context<Self>) {
         if self.selected_channel() == Some(channel)
             && let Some(ix) = self.messages().get(&channel).and_then(|e| e.msgs.iter().position(|m| m.id == id))
         {
-            self.message_list().remeasure_items(ix + 1..ix + 2);
+            crate::rows::defer_remeasure(self.message_list(), ix + 1..ix + 2, cx);
         }
     }
 
@@ -127,14 +127,14 @@ pub trait ChatActionsHost: ChatStateHost {
         self.chat_mut().menu = None;
         self.chat_mut().edit = Some(EditState { id, channel, input, _sub: sub });
         if let Some(ix) = self.messages().get(&channel).and_then(|e| e.msgs.iter().position(|m| m.id == id)) {
-            self.message_list().remeasure_items(ix + 1..ix + 2);
+            crate::rows::defer_remeasure(self.message_list(), ix + 1..ix + 2, cx);
         }
         cx.notify();
     }
 
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(e) = self.chat_mut().edit.take() {
-            self.refresh_row(e.channel, e.id);
+            self.refresh_row(e.channel, e.id, cx);
         }
         Self::ca_autocomplete_dismiss(cx);
         self.ca_close_edit_picker(window, cx);

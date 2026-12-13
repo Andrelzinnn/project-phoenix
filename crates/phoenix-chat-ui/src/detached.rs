@@ -192,7 +192,7 @@ fn append_newer<H: HistoryHost>(app: &mut H, ch: Id, page: Vec<Message>, cx: &mu
     let added = e.msgs.len() - start;
     *app.history_entry(ch) = e;
     if app.selected_channel() == Some(ch) && added > 0 {
-        crate::rows::insert(app.message_list(), start + 1, added);
+        crate::rows::insert(app.message_list(), start + 1, added, cx);
     }
     cx.notify();
 }

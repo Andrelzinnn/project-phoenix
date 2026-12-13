@@ -80,13 +80,13 @@ pub trait HistoryHost: AppHost<Chat = crate::state::ChatState> + crate::composer
     fn mention_resolver(&self) -> impl MentionResolver + '_;
     fn fetch_thread(&mut self, id: Id, cx: &mut Context<Self>);
     fn observe_history(&mut self, id: Id, msgs: &[Message]);
-    fn apply_read_mark(&mut self, id: Id);
+    fn apply_read_mark(&mut self, id: Id, cx: &mut Context<Self>);
     fn restore_chat_position(&mut self, id: Id, cx: &mut Context<Self>) {
         crate::detached::restore(self, id, cx);
     }
     fn resume_pending_jump(&mut self, id: Id, cx: &mut Context<Self>);
-    fn prepend_rows(&self, id: Id, n: usize, len: usize) {
-        crate::rows::prepend(&self.sidebar_lists().message_list, id, n, len);
+    fn prepend_rows(&self, id: Id, n: usize, len: usize, cx: &mut Context<Self>) {
+        crate::rows::prepend(&self.sidebar_lists().message_list, id, n, len, cx);
     }
     fn layout_inline(&self) -> bool {
         false
@@ -477,7 +477,7 @@ fn finish_first_page<H: HistoryHost>(a: &mut H, id: Id, loaded: bool, msgs: Vec<
         a.observe_history(id, &msgs);
     }
     insert_first_page(a, id, msgs, rendered, cx);
-    a.apply_read_mark(id);
+    a.apply_read_mark(id, cx);
     if loaded {
         a.restore_chat_position(id, cx);
     }
@@ -578,7 +578,7 @@ fn insert_older<H: HistoryHost>(app: &mut H, ch: Id, page: Vec<Message>, mut ren
     entry.rendered = rendered;
     let len = entry.msgs.len();
     if app.selected_channel() == Some(ch) {
-        app.prepend_rows(ch, n, len);
+        app.prepend_rows(ch, n, len, cx);
     }
     app.resume_pending_jump(ch, cx);
     cx.notify();

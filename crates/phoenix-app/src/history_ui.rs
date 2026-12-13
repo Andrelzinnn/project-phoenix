@@ -45,7 +45,7 @@ impl HistoryHost for PhoenixApp {
         self.parity_request(crate::commands::ParityRequest::FetchThread { id }, cx, move |a, r, cx| {
             if let Ok(crate::commands::ParityReply::Thread(ch)) = r {
                 a.channels.entry(id).or_insert(ch);
-                a.rerender_channel_mentions_of(&[id.0]);
+                a.rerender_channel_mentions_of(&[id.0], cx);
                 cx.notify();
             }
         });
@@ -53,8 +53,8 @@ impl HistoryHost for PhoenixApp {
     fn observe_history(&mut self, id: Id, msgs: &[Message]) {
         crate::ui::chat::welcome::observe_history(self, id, msgs);
     }
-    fn apply_read_mark(&mut self, id: Id) {
-        crate::commands::state::apply_read_mark(self, id);
+    fn apply_read_mark(&mut self, id: Id, cx: &mut Context<Self>) {
+        crate::commands::state::apply_read_mark(self, id, cx);
     }
     fn resume_pending_jump(&mut self, id: Id, cx: &mut Context<Self>) {
         ChatActionsHost::resume_pending_jump(self, id, cx);

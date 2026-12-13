@@ -18,7 +18,7 @@ pub trait ComponentsHost: ChatHost {
     fn component_markdown(&self, text: &str, reduced: bool, entity: &Entity<Self>, msg: Id) -> AnyElement;
     fn comp(&self) -> &ComponentsUi;
     fn comp_mut(&mut self) -> &mut ComponentsUi;
-    fn refresh_component(&mut self, channel: Id, msg: Id);
+    fn refresh_component(&mut self, channel: Id, msg: Id, cx: &mut Context<Self>);
     fn select_auto_options(&self, kind: api::SelectKind, guild: Option<Id>) -> Vec<api::SelectOption>;
     fn mosaic_grid(items: &[&Attachment], max_w: f32, cx: &App) -> gpui::Div;
     fn chat_attachment(a: &Attachment, cx: &App) -> AnyElement;
@@ -61,7 +61,7 @@ pub trait ComponentsHost: ChatHost {
         if let Some(v) = crate::components_state::toggle_select(&mut c.open_select, &c.select_values, key, max) {
             self.send_component(k, custom_id, kind, Some(v), cx);
         }
-        self.refresh_component(k.channel, k.message);
+        self.refresh_component(k.channel, k.message, cx);
         cx.notify();
     }
 
@@ -71,20 +71,20 @@ pub trait ComponentsHost: ChatHost {
         if let Some(v) = crate::components_state::pick_option(&mut c.open_select, &mut c.select_values, key, value, max) {
             self.send_component(k, custom_id, kind, Some(v), cx);
         }
-        self.refresh_component(k.channel, k.message);
+        self.refresh_component(k.channel, k.message, cx);
         cx.notify();
     }
 
     fn poll_show_results(&mut self, channel: Id, msg: Id, on: bool, cx: &mut Context<Self>) {
         crate::components_state::set_shown(&mut self.comp_mut().poll_show_results, msg, on);
-        self.refresh_component(channel, msg);
+        self.refresh_component(channel, msg, cx);
         cx.notify();
     }
 
     fn tick_poll_answer(&mut self, msg: Id, answer: u32, multi: bool, cx: &mut Context<Self>) {
         crate::components_state::tick_answer(self.comp_mut().poll_choice.entry(msg).or_default(), answer, multi);
         if let Some(ch) = self.selected_channel() {
-            self.refresh_component(ch, msg);
+            self.refresh_component(ch, msg, cx);
         }
         cx.notify();
     }

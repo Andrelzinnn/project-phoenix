@@ -67,7 +67,7 @@ impl PhoenixApp {
         self.messages.insert(ch, entry);
         if self.sel.channel == Some(ch) {
             if older {
-                ui::chat::rows::prepend(&self.lists.message_list, ch, n, len);
+                ui::chat::rows::prepend(&self.lists.message_list, ch, n, len, cx);
             } else {
                 self.lists.message_list.reset(len + 1);
             }
@@ -92,7 +92,7 @@ impl PhoenixApp {
         if self.messages.get(&ch).is_some_and(|e| e.detached) {
             if selected {
                 let own = m.author == self.me.id;
-                self.chat_note_incoming(ch, m.id, own, m.timestamp);
+                self.chat_note_incoming(ch, m.id, own, m.timestamp, cx);
                 if !own {
                     self.note_selected_unread(ch, m.author, mention);
                 }
@@ -127,8 +127,8 @@ impl PhoenixApp {
         let len = entry.msgs.len();
         self.messages.insert(ch, entry);
         if selected {
-            ui::chat::rows::insert(&self.lists.message_list, len, 1);
-            self.chat_note_incoming(ch, msg_id, own, ts);
+            ui::chat::rows::insert(&self.lists.message_list, len, 1, cx);
+            self.chat_note_incoming(ch, msg_id, own, ts, cx);
             if !own && !self.is_reading_channel(ch) {
                 self.note_selected_unread(ch, author, mention);
             }
@@ -148,7 +148,7 @@ impl PhoenixApp {
             entry.rendered[ix] = self.render_msg(&m, ix.checked_sub(1).map(|p| &entry.msgs[p]));
             entry.msgs[ix] = m;
             if self.sel.channel == Some(ch) {
-                ui::chat::rows::refresh(&self.lists.message_list, ix + 1);
+                ui::chat::rows::refresh(&self.lists.message_list, ix + 1, cx);
             }
         }
         self.messages.insert(ch, entry);
@@ -220,20 +220,20 @@ impl PhoenixApp {
         self.replace_message(starter, cx);
     }
 
-    pub(crate) fn rerender_mentions_of(&mut self, users: &[u64]) {
+    pub(crate) fn rerender_mentions_of(&mut self, users: &[u64], cx: &mut Context<Self>) {
         if users.is_empty() {
             return;
         }
         let pats: Vec<String> = users.iter().flat_map(|u| [format!("<@{u}>"), format!("<@!{u}>")]).collect();
-        self.rerender_matching(&pats);
+        self.rerender_matching(&pats, cx);
     }
 
-    pub(crate) fn rerender_channel_mentions_of(&mut self, channels: &[u64]) {
+    pub(crate) fn rerender_channel_mentions_of(&mut self, channels: &[u64], cx: &mut Context<Self>) {
         let pats: Vec<String> = channels.iter().map(|c| format!("<#{c}>")).collect();
-        self.rerender_matching(&pats);
+        self.rerender_matching(&pats, cx);
     }
 
-    pub(super) fn rerender_matching(&mut self, pats: &[String]) {
+    pub(super) fn rerender_matching(&mut self, pats: &[String], cx: &mut Context<Self>) {
         if pats.is_empty() {
             return;
         }
@@ -245,7 +245,7 @@ impl PhoenixApp {
                 if pats.iter().any(|p| entry.msgs[ix].content.contains(p.as_str())) {
                     entry.rendered[ix] = self.render_msg(&entry.msgs[ix], ix.checked_sub(1).map(|p| &entry.msgs[p]));
                     if self.sel.channel == Some(ch) {
-                        ui::chat::rows::refresh(&self.lists.message_list, ix + 1);
+                        ui::chat::rows::refresh(&self.lists.message_list, ix + 1, cx);
                     }
                 }
             }

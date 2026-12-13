@@ -437,7 +437,7 @@ impl PhoenixApp {
             crate::history_ui::load_first_page(self, id, cx);
         }
         if cached {
-            crate::commands::state::apply_read_mark(self, id);
+            crate::commands::state::apply_read_mark(self, id, cx);
             self.restore_chat_position(id, cx);
             if stale {
                 self.backend.prefetch_messages(id);

@@ -32,7 +32,7 @@ pub fn run_message_command(app: &mut PhoenixApp, cmd: SlashCommand, ch: Id, targ
         if let Err(e) = fut.await {
             let _ = this.update(cx, |a, cx| {
                 command_msg::set_phase(nonce, command_msg::Phase::Failed(Some(crate::t!("slash.failed", e = format!("{e:?}")).to_string())));
-                a.refresh_message(ch, Id(nonce));
+                a.refresh_message(ch, Id(nonce), cx);
                 cx.notify();
             });
         }
@@ -147,7 +147,7 @@ impl SlashHost for PhoenixApp {    fn slash_legacy(&self) -> bool {
             if let Err(e) = fut.await {
                 let _ = this.update(cx, |a, cx| {
                     command_msg::set_phase(nonce, command_msg::Phase::Failed(Some(crate::t!("slash.failed", e = format!("{e:?}")).to_string())));
-                    a.refresh_message(ch, Id(nonce));
+                    a.refresh_message(ch, Id(nonce), cx);
                     cx.notify();
                 });
             }

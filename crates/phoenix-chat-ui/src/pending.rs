@@ -177,7 +177,7 @@ pub fn take_echo<H: PendingHost>(app: &mut H, m: &Message, cx: &mut Context<H>) 
     put_entry(app, ch, entry);
     app.record_sent(m);
     if app.selected_channel() == Some(ch) {
-        rows::refresh(app.message_list(), ix + 1);
+        rows::refresh(app.message_list(), ix + 1, cx);
     }
     cx.notify();
     true
@@ -190,7 +190,7 @@ fn set_send_state<H: PendingHost>(app: &mut H, ch: Id, id: Id, state: SendState,
         entry.msgs[ix].send_state = state;
         entry.rendered[ix] = app.render_message(&entry.msgs[ix], ix.checked_sub(1).map(|p| &entry.msgs[p]));
         if app.selected_channel() == Some(ch) {
-            rows::refresh(app.message_list(), ix + 1);
+            rows::refresh(app.message_list(), ix + 1, cx);
         }
     }
     put_entry(app, ch, entry);
@@ -236,7 +236,7 @@ fn insert_system_notice<H: PendingHost>(app: &mut H, ch: Id, at: usize, nonce: u
     entry.rendered.insert(at, r);
     put_entry(app, ch, entry);
     if app.selected_channel() == Some(ch) {
-        rows::insert(app.message_list(), at + 1, 1);
+        rows::insert(app.message_list(), at + 1, 1, cx);
     }
     cx.notify();
 }

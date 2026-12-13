@@ -47,26 +47,31 @@ pub fn is_settled() -> bool {
     SETTLED.get()
 }
 
-pub fn insert(list: &ListState, at: usize, n: usize) {
+pub fn defer_remeasure(list: &ListState, range: std::ops::Range<usize>, cx: &mut App) {
+    let list = list.clone();
+    cx.defer(move |_| list.remeasure_items(range));
+}
+
+pub fn insert(list: &ListState, at: usize, n: usize, cx: &mut App) {
     list.splice(at..at, n);
     PENDING.with_borrow_mut(|p| p.push(at..at + n));
-    list.remeasure_items(0..0);
+    defer_remeasure(list, 0..0, cx);
 }
 
-pub fn refresh(list: &ListState, ix: usize) {
-    list.remeasure_items(ix..ix + 1);
+pub fn refresh(list: &ListState, ix: usize, cx: &mut App) {
+    defer_remeasure(list, ix..ix + 1, cx);
 }
 
-pub fn refresh_containing<H: RowsHost>(app: &H, needle: &str) {
+pub fn refresh_containing<H: RowsHost>(app: &H, needle: &str, cx: &mut App) {
     let Some(entry) = app.selected_channel().and_then(|c| app.history(c)) else { return };
     for (ix, m) in entry.msgs.iter().enumerate() {
         if m.content.contains(needle) {
-            app.message_list().remeasure_items(ix + 1..ix + 2);
+            defer_remeasure(app.message_list(), ix + 1..ix + 2, cx);
         }
     }
 }
 
-pub fn prepend(list: &ListState, channel: Id, n: usize, len: usize) {
+pub fn prepend(list: &ListState, channel: Id, n: usize, len: usize, cx: &mut App) {
     let top = list.logical_scroll_top();
     let keep = (n > 0 && n < len && top.item_ix == 0).then(|| {
         let view = list.viewport_bounds();
@@ -79,10 +84,13 @@ pub fn prepend(list: &ListState, channel: Id, n: usize, len: usize) {
         list.splice(1..1, n);
         PENDING.with_borrow_mut(|p| p.push(1..1 + n));
     }
-    list.remeasure_items(0..1);
-    if n > 0 && n < len {
-        list.remeasure_items(n + 1..n + 2);
-    }
+    let deferred = list.clone();
+    cx.defer(move |_| {
+        deferred.remeasure_items(0..1);
+        if n > 0 && n < len {
+            deferred.remeasure_items(n + 1..n + 2);
+        }
+    });
     KEEP.set(keep.map(|y| Keep { channel, item: n + 1, y }));
 }
 

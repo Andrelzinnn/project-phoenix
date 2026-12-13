@@ -101,11 +101,20 @@ pub(super) fn wire(
     let message_list = if ui::chat::rows::measure_everything() { message_list.measure_all() } else { message_list };
     let weak = cx.entity().downgrade();
     message_list.set_scroll_handler(move |ev: &gpui::ListScrollEvent, _w, cx: &mut App| {
-        if ev.visible_range.start == 0 {
-            let _ = weak.update(cx, |this, cx| this.load_older(cx));
-        }
-        let _ = weak.update(cx, |this, cx| this.detached_on_scroll(ev, cx));
-        let _ = weak.update(cx, |this, cx| this.chat_on_scroll(ev, cx));
+        let ev = gpui::ListScrollEvent {
+            visible_range: ev.visible_range.clone(),
+            count: ev.count,
+            is_scrolled: ev.is_scrolled,
+            is_following_tail: ev.is_following_tail,
+        };
+        let weak = weak.clone();
+        cx.defer(move |cx| {
+            if ev.visible_range.start == 0 {
+                let _ = weak.update(cx, |this, cx| this.load_older(cx));
+            }
+            let _ = weak.update(cx, |this, cx| this.detached_on_scroll(&ev, cx));
+            let _ = weak.update(cx, |this, cx| this.chat_on_scroll(&ev, cx));
+        });
     });
 
     let restore = backend.restore_session();

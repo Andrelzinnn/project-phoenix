@@ -22,7 +22,7 @@ use phoenix_ui_kit::controls::{BtnKind, button_sm};
 use crate::invite_kit::*;
 
 pub trait InviteHost: crate::host::ChatHost {
-    fn refresh_invite(&self, needle: &str);
+    fn refresh_invite(&self, needle: &str, cx: &mut Context<Self>);
     fn invite_accept(&mut self, code: String, guild: Option<Id>, channel: Option<Id>, cx: &mut Context<Self>);
     fn invite_goto(&mut self, guild: Id, channel: Option<Id>, cx: &mut Context<Self>);
     fn invite_open_dm(&mut self, user: Id, cx: &mut Context<Self>);
@@ -83,14 +83,14 @@ fn ensure<H: InviteHost>(app: &H, entity: &Entity<H>, link: &InviteLink, cx: &Ap
                 let code = code.clone();
                 crate::avatar_color::ensure_with(u, cx, move |cx| {
                     e.update(cx, |a, cx| {
-                        a.refresh_invite(&code);
+                        a.refresh_invite(&code, cx);
                         cx.notify();
                     })
                 });
             }
             CACHE.with(|c| c.borrow_mut().insert(key, st));
             entity.update(cx, |a, cx| {
-                a.refresh_invite(&code);
+                a.refresh_invite(&code, cx);
                 cx.notify();
             });
         });
@@ -98,7 +98,7 @@ fn ensure<H: InviteHost>(app: &H, entity: &Entity<H>, link: &InviteLink, cx: &Ap
             cx.background_executor().timer(d).await;
             cx.update(|cx| {
                 entity.update(cx, |a, cx| {
-                    a.refresh_invite(&code);
+                    a.refresh_invite(&code, cx);
                     cx.notify();
                 })
             });
@@ -437,7 +437,7 @@ fn profile_card<H: InviteHost>(
                 let k = probe_key.clone();
                 cx.defer(move |cx| {
                     e.update(cx, |a, cx| {
-                        a.refresh_invite(&k);
+                        a.refresh_invite(&k, cx);
                         cx.notify();
                     })
                 });
@@ -583,7 +583,7 @@ fn profile_card<H: InviteHost>(
                         .on_click(move |_, _, cx| {
                             EXPANDED.with(|e| e.borrow_mut().remove(&toggle_key));
                             toggle.update(cx, |a, cx| {
-                                a.refresh_invite(&toggle_key);
+                                a.refresh_invite(&toggle_key, cx);
                                 cx.notify();
                             });
                         }),
@@ -597,7 +597,7 @@ fn profile_card<H: InviteHost>(
             .on_click(move |_, _, cx| {
                 EXPANDED.with(|e| e.borrow_mut().insert(toggle_key.clone()));
                 toggle.update(cx, |a, cx| {
-                    a.refresh_invite(&toggle_key);
+                    a.refresh_invite(&toggle_key, cx);
                     cx.notify();
                 });
             })

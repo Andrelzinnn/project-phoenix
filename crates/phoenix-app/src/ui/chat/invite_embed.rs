@@ -38,8 +38,8 @@ impl PhoenixApp {
 }
 
 impl InviteHost for PhoenixApp {
-    fn refresh_invite(&self, needle: &str) {
-        super::rows::refresh_containing(self, needle);
+    fn refresh_invite(&self, needle: &str, cx: &mut Context<Self>) {
+        super::rows::refresh_containing(self, needle, cx);
     }
 
     fn invite_accept(&mut self, code: String, guild: Option<Id>, channel: Option<Id>, cx: &mut Context<Self>) {

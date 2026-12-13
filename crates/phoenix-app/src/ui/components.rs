@@ -1,4 +1,4 @@
-use gpui::{AnyElement, App, Entity, Window};
+use gpui::{AnyElement, App, Context, Entity, Window};
 
 use phoenix_api::models as api;
 pub use phoenix_chat_ui::message_components::*;
@@ -70,8 +70,8 @@ impl ComponentsHost for PhoenixApp {
         &mut self.parity.comp
     }
 
-    fn refresh_component(&mut self, channel: Id, msg: Id) {
-        self.refresh_message(channel, msg);
+    fn refresh_component(&mut self, channel: Id, msg: Id, cx: &mut Context<Self>) {
+        self.refresh_message(channel, msg, cx);
     }
 
     fn select_auto_options(&self, kind: api::SelectKind, guild: Option<Id>) -> Vec<api::SelectOption> {
@@ -114,10 +114,10 @@ impl ComponentsHost for PhoenixApp {
             values,
         };
         let (ch, msg) = (k.channel, k.message);
-        self.refresh_message(ch, msg);
+        self.refresh_message(ch, msg, cx);
         self.parity_request(req, cx, move |a, res, cx| {
             a.parity.comp.pending.remove(&key);
-            a.refresh_message(ch, msg);
+            a.refresh_message(ch, msg, cx);
             if let Err(e) = res {
                 a.parity_toast(crate::t!("interaction.failed", e = e.0).to_string(), cx);
             }
@@ -132,13 +132,13 @@ impl ComponentsHost for PhoenixApp {
         let before = store::get(msg).and_then(|p| p.poll.clone());
         store::update_poll(msg, |p| apply_own_vote(p, &answers));
         self.parity.comp.poll_choice.remove(&msg);
-        self.refresh_message(channel, msg);
+        self.refresh_message(channel, msg, cx);
         self.parity_request(ParityRequest::VotePoll { channel, message: msg, answers }, cx, move |a, res, cx| {
             if let Err(e) = res {
                 if let Some(old) = before {
                     store::update_poll(msg, |p| *p = old);
                 }
-                a.refresh_message(channel, msg);
+                a.refresh_message(channel, msg, cx);
                 a.parity_toast(crate::t!("poll.vote_failed", e = e.0).to_string(), cx);
             }
         });

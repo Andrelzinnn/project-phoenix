@@ -216,13 +216,13 @@ impl phoenix_chat_ui::message_menu::MenuHost for PhoenixApp {
     fn menu_end_poll(&mut self, ch: crate::model::Id, id: crate::model::Id, cx: &mut Context<Self>) {
         let before = crate::commands::store::get(id).and_then(|p| p.poll.clone());
         crate::commands::store::update_poll(id, |p| p.finalized = true);
-        self.refresh_message(ch, id);
+        self.refresh_message(ch, id, cx);
         self.parity_request(crate::commands::ParityRequest::EndPoll { channel: ch, message: id }, cx, move |a, res, cx| {
             if let Err(e) = res {
                 if let Some(old) = before {
                     crate::commands::store::update_poll(id, |p| *p = old);
                 }
-                a.refresh_message(ch, id);
+                a.refresh_message(ch, id, cx);
                 a.parity_toast(e.0, cx);
             }
         });
