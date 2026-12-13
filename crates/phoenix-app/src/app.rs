@@ -450,6 +450,29 @@ impl PhoenixApp {
         crate::history_ui::load_older(self, cx);
     }
 
+    pub fn prepare_window_hide(&mut self, cx: &mut Context<Self>) {
+        self.persist_chat_position();
+        self.chat.edit = None;
+        self.chat.menu = None;
+        self.profile_fx_clock.set_active(false);
+        ui::states::blur_all();
+        self.set_window_focused(false, cx);
+        self._subs.clear();
+    }
+
+    pub fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._subs = init::bind_window(
+            &self.composer,
+            [&self.login.email, &self.login.password, &self.login.token, &self.login.mfa, &self.login.phone],
+            window,
+            cx,
+        );
+        let active = window.is_window_active();
+        self.profile_fx_clock.set_active(active);
+        self.set_window_focused(active, cx);
+        cx.notify();
+    }
+
     pub(crate) fn resolver(&self) -> Resolver<'_> {
         Resolver { users: &self.users, channels: &self.channels, roles: &self.roles, members: &self.members, soundboard_sounds: &[], me: self.me.id, guild: self.sel.guild, guilds: &self.guilds, nav: &self.nav }
     }

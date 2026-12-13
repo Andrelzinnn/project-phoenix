@@ -7,13 +7,12 @@ pub(super) struct Wiring {
     pub logging_in: bool,
 }
 
-pub(super) fn wire(
-    backend: &Arc<dyn Backend>,
+pub(super) fn bind_window(
     composer: &Entity<gpui_component::input::TextareaState>,
     [login_email, login_password, login_token, login_mfa, login_phone]: [&Entity<InputState>; 5],
     window: &mut Window,
     cx: &mut Context<PhoenixApp>,
-) -> Wiring {
+) -> Vec<Subscription> {
     let mut subs = Vec::new();
     subs.push(cx.observe_window_activation(window, |this, window, cx| {
         let active = window.is_window_active();
@@ -24,7 +23,7 @@ pub(super) fn wire(
         this.set_window_focused(active, cx);
         cx.notify();
     }));
-    subs.extend(ui::pickers::install(composer, window, cx));
+    subs.extend(ui::pickers::bind_window(composer, window, cx));
     subs.push(cx.subscribe_in(composer, window, |this, _, ev: &InputEvent, window, cx| {
         match ev {
             InputEvent::PressEnter { shift: false, .. } if ui::chat::announce::enter_inserts_newline(this, cx) => {
@@ -57,6 +56,18 @@ pub(super) fn wire(
             }
         }));
     }
+    subs
+}
+
+pub(super) fn wire(
+    backend: &Arc<dyn Backend>,
+    composer: &Entity<gpui_component::input::TextareaState>,
+    login_inputs: [&Entity<InputState>; 5],
+    window: &mut Window,
+    cx: &mut Context<PhoenixApp>,
+) -> Wiring {
+    ui::pickers::init_globals(cx.entity().downgrade(), cx);
+    let subs = bind_window(composer, login_inputs, window, cx);
 
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<(Option<std::time::Instant>, AppEvent)>();
     let sink: EventSink = Arc::new(move |ev| {

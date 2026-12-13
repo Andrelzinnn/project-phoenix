@@ -25,11 +25,16 @@ pub use phoenix_pickers_ui::frame::{PICKER_H, PICKER_H_NO_TABS, PICKER_W, cachea
 pub use phoenix_pickers_ui::control::{cached_picker, close, ensure_tab_data, load_frecency, load_top_emojis, open, open_emoji_picker, pick, reload_frecency, render_status_picker, toggle};
 use phoenix_pickers_ui::frame::picker_key;
 
-pub fn install(composer: &Entity<gpui_component::input::TextareaState>, window: &mut Window, cx: &mut Context<PhoenixApp>) -> Vec<Subscription> {
-    let weak = cx.entity().downgrade();
-    cx.set_global(GifState::default());
+pub fn init_globals(weak: gpui::WeakEntity<PhoenixApp>, cx: &mut App) {
+    if !cx.has_global::<GifState>() {
+        cx.set_global(GifState::default());
+    }
+    if cx.has_global::<Pickers>() {
+        cx.global_mut::<Pickers>().app = weak.into();
+        return;
+    }
     cx.set_global(Pickers {
-        app: weak.clone().into(),
+        app: weak.into(),
         open: None,
         prefs: Prefs::load(),
         stickers: StickerState::default(),
@@ -39,6 +44,10 @@ pub fn install(composer: &Entity<gpui_component::input::TextareaState>, window: 
         top_emojis: Default::default(),
         top_loading: Default::default(),
     });
+}
+
+pub fn bind_window(composer: &Entity<gpui_component::input::TextareaState>, window: &mut Window, cx: &mut Context<PhoenixApp>) -> Vec<Subscription> {
+    let weak = cx.entity().downgrade();
     let keys = cx.intercept_keystrokes(move |ev, window, cx| {
         let Some(app) = weak.upgrade() else { return };
         app.update(cx, |app, cx| {
@@ -55,6 +64,11 @@ pub fn install(composer: &Entity<gpui_component::input::TextareaState>, window: 
         }
     });
     vec![keys, ac]
+}
+
+pub fn install(composer: &Entity<gpui_component::input::TextareaState>, window: &mut Window, cx: &mut Context<PhoenixApp>) -> Vec<Subscription> {
+    init_globals(cx.entity().downgrade(), cx);
+    bind_window(composer, window, cx)
 }
 
 thread_local! {

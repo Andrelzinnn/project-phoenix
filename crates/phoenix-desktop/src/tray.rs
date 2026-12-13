@@ -546,7 +546,17 @@ pub fn spawn<H: DesktopHost>(cx: &mut App) {
     schedule::<H>(cx);
 }
 
+struct Reopen(std::rc::Rc<dyn Fn(&mut App)>);
+impl Global for Reopen {}
+
+pub fn set_reopen(cx: &mut App, f: impl Fn(&mut App) + 'static) {
+    cx.set_global(Reopen(std::rc::Rc::new(f)));
+}
+
 pub fn activate(cx: &mut App) {
+    if let Some(reopen) = cx.try_global::<Reopen>().map(|r| r.0.clone()) {
+        reopen(cx);
+    }
     let mut token = activation::take();
     for w in cx.windows() {
         let _ = w.update(cx, |_, window, _| {
