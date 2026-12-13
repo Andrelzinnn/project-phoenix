@@ -18,16 +18,28 @@ pub fn s(v: &Value, k: &str) -> Option<SharedString> {
     v.get(k).and_then(Value::as_str).filter(|x| !x.trim().is_empty()).map(|x| SharedString::from(x.to_owned()))
 }
 
-pub fn asset_url(a: &Value) -> Option<SharedString> {
-    let key = a.get("assets")?.get("large_image")?.as_str()?;
+pub fn asset_key_url(a: &Value, field: &str) -> Option<SharedString> {
+    let key = a.get("assets")?.get(field)?.as_str()?.trim();
+    if key.is_empty() {
+        return None;
+    }
     if let Some(id) = key.strip_prefix("spotify:") {
         return Some(format!("https://i.scdn.co/image/{id}").into());
     }
     if let Some(p) = key.strip_prefix("mp:") {
         return Some(format!("https://media.discordapp.net/{p}").into());
     }
-    let app = a.get("application_id").and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))?;
+    if key.starts_with("https://") || key.starts_with("http://") {
+        return Some(key.to_owned().into());
+    }
+    let app = a
+        .get("application_id")
+        .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))?;
     Some(format!("https://cdn.discordapp.com/app-assets/{app}/{key}.png").into())
+}
+
+pub fn asset_url(a: &Value) -> Option<SharedString> {
+    asset_key_url(a, "large_image")
 }
 
 pub fn parse_activity(a: &Value) -> Option<Activity> {
@@ -58,7 +70,10 @@ pub fn parse_activity(a: &Value) -> Option<Activity> {
         emoji,
         url: s(a, "url"),
         display_type: a.get("status_display_type").and_then(Value::as_u64).map(|n| n as u8),
-        image: asset_url(a),
+        image: asset_key_url(a, "large_image"),
+        small_image: asset_key_url(a, "small_image"),
+        large_text: a.get("assets").and_then(|x| s(x, "large_text")),
+        small_text: a.get("assets").and_then(|x| s(x, "small_text")),
         start: a.get("timestamps").and_then(|t| t.get("start")).and_then(Value::as_i64),
         application_id: a.get("application_id").and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string()))).map(Into::into),
         party: a.get("party").and_then(|p| s(p, "id")),
@@ -533,5 +548,39 @@ mod tests {
         assert_eq!(a.end, Some(9));
         assert_eq!(a.buttons, vec![SharedString::from("Join")]);
         assert_eq!(a.session_id.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn parses_large_and_small_assets_with_texts() {
+        let a = parse_activity(&json!({
+            "type": 2,
+            "application_id": "123456",
+            "name": "Apple Music",
+            "details": "Risk",
+            "state": "Deftones",
+            "assets": {
+                "large_image": "mp:external/abc/https/example.com/cover.jpg",
+                "large_text": "Diamond Eyes",
+                "small_image": "badge_icon",
+                "small_text": "Lossless"
+            }
+        }))
+        .unwrap();
+        assert_eq!(a.image.as_deref(), Some("https://media.discordapp.net/external/abc/https/example.com/cover.jpg"));
+        assert_eq!(a.small_image.as_deref(), Some("https://cdn.discordapp.com/app-assets/123456/badge_icon.png"));
+        assert_eq!(a.large_text.as_deref(), Some("Diamond Eyes"));
+        assert_eq!(a.small_text.as_deref(), Some("Lossless"));
+
+        let b = parse_activity(&json!({
+            "type": 0,
+            "name": "Direct Art",
+            "assets": {
+                "large_image": "https://cdn.example.com/art.png",
+                "small_image": "spotify:xy99"
+            }
+        }))
+        .unwrap();
+        assert_eq!(b.image.as_deref(), Some("https://cdn.example.com/art.png"));
+        assert_eq!(b.small_image.as_deref(), Some("https://i.scdn.co/image/xy99"));
     }
 }

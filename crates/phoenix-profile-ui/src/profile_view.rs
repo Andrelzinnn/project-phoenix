@@ -457,6 +457,9 @@ fn modal_card_inner<H: ProfileViewHost>(app: &H, uid: Id, guild: Option<Id>, vp:
         _ => {
             panel = panel.gap(z(24.));
             let offline = matches!(i.presence, Presence::Offline);
+            if !offline && i.acts.iter().any(|a| a.start.is_some()) {
+                phoenix_ui_kit::ticker::keep_ticking(cx);
+            }
             let mut cards: Vec<AnyElement> = if offline { Vec::new() } else { i.acts.iter().filter_map(|a| activity_block(a, true, bot)).collect() };
             if !offline {
                 match app.stream_activity_card(uid, e.clone(), cx) {

@@ -132,6 +132,7 @@ fn login_err(e: ApiError) -> BackendError {
 }
 
 struct Session {
+    inner: std::sync::Weak<Inner>,
     rest: RestClient,
     gateway: GatewayHandle,
     cache: Cache,
@@ -418,6 +419,7 @@ fn start_session(
     let adapter = Arc::new(Mutex::new(adapter));
     let science = science::ScienceSession::start(rest.clone(), ready);
     let session = Arc::new(Session {
+        inner: Arc::downgrade(inner),
         rest,
         gateway,
         cache,
@@ -585,7 +587,8 @@ async fn pump(inner: Arc<Inner>, s: Arc<Session>, mut rx: UnboundedReceiver<Gate
         if let GatewayEvent::Ready(r) = &ev {
             s.science.on_ready(r);
             *s.presence.lock() = self_presence::Local::from_base64(r.user_settings_proto.as_deref());
-            self_presence::send(&s);
+            self_presence::resend(&s);
+            tokio::spawn(arrpc::refresh_on_ready(inner.clone(), s.clone()));
             pins::init(&s.cache);
             let run_id = phoenix_backend::saved_reminders::restart();
             let (rest, cache) = (s.rest.clone(), s.cache.clone());
@@ -868,6 +871,7 @@ impl Backend for DiscordBackend {
     }
 
     fn shutdown(&self) {
+        arrpc::cleanup_socket();
         if let Some(s) = self.inner.session.lock().as_ref() {
             s.gateway.shutdown();
         }

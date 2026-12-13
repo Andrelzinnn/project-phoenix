@@ -163,6 +163,9 @@ fn render_inner<H: StatusViewHost>(app: &H, window: &mut Window, cx: &mut Contex
         body = body.child(crate::widgets::render_compact(w, &col));
     }
     if presence != Presence::Offline {
+        if i.acts.iter().any(|a| a.start.is_some()) {
+            phoenix_ui_kit::ticker::keep_ticking(cx);
+        }
         for a in i.acts {
             if let Some(b) = crate::parts::activity_block(a, false, false) {
                 body = body.child(div().pb(z(8.)).child(b));

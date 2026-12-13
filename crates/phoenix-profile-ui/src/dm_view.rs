@@ -87,23 +87,36 @@ pub fn activity_card<H: DmProfileHost>(app: &H, a: &Activity, n: usize, bot: boo
     let app_info = app_id.map(phoenix_voice_ui::activity_view::info).unwrap_or_default();
     let (header_px, header_fg) = if sidebar { (14., idx::TEXT_STRONG) } else { (12., idx::TEXT_DEFAULT) };
     let spotify = a.is_spotify();
-    let heading = if spotify || a.kind == ActivityKind::Streaming { a.details.clone().or_else(|| Some(a.name.clone())) } else { Some(a.name.clone()) };
+    let listening = a.kind == ActivityKind::Listening;
+    let non_empty = |s: &Option<SharedString>| s.as_ref().map(|x| x.trim()).filter(|x| !x.is_empty()).map(|x| SharedString::from(x.to_owned()));
+    let details_text = non_empty(&a.details);
+    let state_text = non_empty(&a.state);
+    let heading = if listening || a.kind == ActivityKind::Streaming {
+        details_text.clone().or_else(|| Some(a.name.clone()))
+    } else {
+        Some(a.name.clone())
+    };
     let mut lines: Vec<SharedString> = Vec::new();
     let mut party = None;
-    if spotify {
-        lines.extend(a.state.as_ref().map(|s| SharedString::from(s.split("; ").collect::<Vec<_>>().join(", "))));
+    if listening {
+        if let Some(s) = state_text {
+            let artists = s.split("; ").collect::<Vec<_>>().join(", ");
+            lines.push(t!("activity.by", s = artists));
+        }
     } else {
-        lines.extend(a.details.clone().filter(|_| a.kind != ActivityKind::Streaming));
+        if a.kind != ActivityKind::Streaming {
+            lines.extend(details_text);
+        }
         party = party_text(a);
         if party.is_none() {
-            lines.extend(a.state.clone());
+            lines.extend(state_text);
         }
     }
     let key = uid.0.wrapping_mul(16).wrapping_add(n as u64);
     let others = !bot && uid != app.me().id;
     let state_row = party.map(|p| {
         let line = |t: SharedString| div().text_size(z(12.)).line_height(z(16.)).text_color(c(tok(idx::TEXT_DEFAULT))).whitespace_nowrap().child(t);
-        div().flex().gap(z(4.)).min_w_0().overflow_hidden().children(a.state.clone().map(|st| line(st).min_w_0().text_ellipsis())).child(line(p).flex_none())
+        div().w_full().flex().gap(z(4.)).min_w_0().overflow_hidden().children(a.state.as_ref().map(|x| x.trim()).filter(|x| !x.is_empty()).map(|st| line(SharedString::from(st.to_owned())).min_w_0().overflow_hidden().text_ellipsis())).child(line(p).flex_none())
     });
     let progress_bar = progress(a, chrono::Utc::now().timestamp_millis()).map(|(elapsed, duration, frac)| {
         phoenix_ui_kit::ticker::keep_ticking(cx);
@@ -160,36 +173,16 @@ pub fn activity_card<H: DmProfileHost>(app: &H, a: &Activity, n: usize, bot: boo
             }));
         }
     }
-    let timer = a.start.filter(|_| !bot && !spotify && a.kind != ActivityKind::Streaming).map(|start| {
+    let timer = a.start.filter(|_| !bot && progress_bar.is_none() && a.kind != ActivityKind::Streaming).map(|start| {
         phoenix_ui_kit::ticker::keep_ticking(cx);
         let secs = (chrono::Utc::now().timestamp_millis() - start) / 1000;
-        let green = c(tok(idx::TEXT_FEEDBACK_POSITIVE));
-        div()
-            .flex()
-            .items_center()
-            .gap(z(4.))
-            .flex_none()
-            .max_w_full()
-            .overflow_hidden()
-            .child(svg().path(icons::path(timer_icon(a))).size(z(12.)).flex_none().text_color(green))
-            .child(
-                div()
-                    .text_size(z(12.))
-                    .line_height(z(16.))
-                    .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
-                    .text_color(green)
-                    .whitespace_nowrap()
-                    .child(timer_text(secs)),
-            )
+        crate::parts::activity_elapsed_badge(a, secs)
     });
-    let art: Option<AnyElement> = (!bot).then(|| match a.image.as_ref().or(app_info.art.as_ref()) {
-        Some(u) => img(u.clone()).size(z(60.)).rounded(z(8.)).flex_none().into_any_element(),
-        None => div().size(z(60.)).rounded(z(8.)).flex_none().bg(c(tok(idx::BACKGROUND_MOD_NORMAL))).into_any_element(),
-    });
+    let art: Option<AnyElement> = (!bot).then(|| crate::parts::activity_art(a, app_info.art.as_ref(), 60., c(tok(idx::USER_PROFILE_OVERLAY_BACKGROUND))));
     let text_default = c(tok(idx::TEXT_DEFAULT));
     let details = div()
         .self_center()
-        .w_full()
+        .flex_1()
         .min_w_0()
         .overflow_hidden()
         .flex()
@@ -197,12 +190,15 @@ pub fn activity_card<H: DmProfileHost>(app: &H, a: &Activity, n: usize, bot: boo
         .gap(z(4.))
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .when_some(heading, |d, h| {
-                    d.child(div().text_size(z(14.)).line_height(z(18.)).font_weight(FontWeight::SEMIBOLD).text_color(text_default).text_ellipsis().whitespace_nowrap().child(h))
+                    d.child(div().w_full().min_w_0().overflow_hidden().text_size(z(14.)).line_height(z(18.)).font_weight(FontWeight::SEMIBOLD).text_color(text_default).text_ellipsis().whitespace_nowrap().child(h))
                 })
-                .children(lines.into_iter().map(|l| div().text_size(z(12.)).line_height(z(16.)).text_color(text_default).text_ellipsis().whitespace_nowrap().child(l)))
+                .children(lines.into_iter().map(|l| div().w_full().min_w_0().overflow_hidden().text_size(z(12.)).line_height(z(16.)).text_color(text_default).text_ellipsis().whitespace_nowrap().child(l)))
                 .children(state_row),
         )
         .children(timer.map(|t| div().flex().flex_wrap().items_center().gap_x(z(8.)).child(t)))
@@ -215,6 +211,8 @@ pub fn activity_card<H: DmProfileHost>(app: &H, a: &Activity, n: usize, bot: boo
         .on_click(move |_, _, cx| e.update(cx, |a, cx| a.open_profile_modal_at(uid, ACTIVITY_TAB, cx)))
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -224,7 +222,7 @@ pub fn activity_card<H: DmProfileHost>(app: &H, a: &Activity, n: usize, bot: boo
                 .line_height(z(header_px + 4.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(tok(header_fg)))
-                .child(div().min_w_0().text_ellipsis().whitespace_nowrap().child(title))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(title))
                 .child(
                     div()
                         .id(("profile-activity-more", key))
@@ -240,7 +238,7 @@ pub fn activity_card<H: DmProfileHost>(app: &H, a: &Activity, n: usize, bot: boo
                         .child(svg().path(icons::path("more-horizontal")).size(z(16.)).text_color(c(tok(idx::INTERACTIVE_TEXT_DEFAULT)))),
                 ),
         )
-        .child(div().flex().gap(z(8.)).children(art).child(details))
+        .child(div().w_full().min_w_0().flex().items_center().gap(z(8.)).children(art).child(details))
         .when(!buttons.is_empty(), |d| d.child(div().flex().flex_col().gap(z(8.)).children(buttons)))
         .children(app_info.steam.filter(|_| others).map(|url| steam_button(uid, n, url)));
     Some(card.into_any_element())

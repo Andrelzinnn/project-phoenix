@@ -120,6 +120,9 @@ fn current_activity(app: &PhoenixApp, scope: Option<Id>, col: crate::ui::profile
     if offline {
         return None;
     }
+    if i.acts.iter().any(|a| a.start.is_some()) {
+        phoenix_ui_kit::ticker::keep_ticking(cx);
+    }
     let mut cards: Vec<AnyElement> = i.acts.iter().filter_map(|a| crate::ui::profile::activity_block(a, true, false)).collect();
     let entity = cx.entity();
     match crate::ui::voice_row::stream_activity_card(app, me, entity.clone(), cx) {
