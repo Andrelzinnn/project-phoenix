@@ -23,6 +23,24 @@ fn main_window_bounds(display: Option<Bounds<Pixels>>) -> WindowBounds {
     WindowBounds::Maximized(Bounds::new(origin, restored))
 }
 
+pub fn is_wayland_env(wayland_display: Option<&std::ffi::OsStr>, wayland_socket: Option<&std::ffi::OsStr>) -> bool {
+    wayland_display.is_some_and(|v| !v.is_empty()) || wayland_socket.is_some_and(|v| !v.is_empty())
+}
+
+pub fn is_wayland() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        is_wayland_env(
+            std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+            std::env::var_os("WAYLAND_SOCKET").as_deref(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 pub fn window_options(cx: &App) -> WindowOptions {
     let display = cx.primary_display();
     WindowOptions {
@@ -65,5 +83,14 @@ mod window_tests {
     #[test]
     fn maximized_without_display() {
         assert!(matches!(main_window_bounds(None), WindowBounds::Maximized(_)));
+    }
+
+    #[test]
+    fn wayland_detection_checks_display_and_socket_vars() {
+        use std::ffi::OsStr;
+        assert!(!is_wayland_env(None, None));
+        assert!(!is_wayland_env(Some(OsStr::new("")), Some(OsStr::new(""))));
+        assert!(is_wayland_env(Some(OsStr::new("wayland-1")), None));
+        assert!(is_wayland_env(None, Some(OsStr::new("3"))));
     }
 }

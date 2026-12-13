@@ -79,6 +79,7 @@ pub mod tray {
         false
     }
     pub fn spawn(_: &mut gpui::App) {}
+    pub fn set_reopen(_: &mut gpui::App, _: impl Fn(&mut gpui::App) + 'static) {}
     pub fn set_target(_: &mut gpui::App, _: gpui::WeakEntity<crate::app::PhoenixApp>) {}
 }
 pub mod ui;
@@ -133,35 +134,105 @@ fn init_base(cx: &mut App) {
     theme::hot::watch(cx);
 }
 
+struct MainWindowHolder {
+    app: Option<gpui::Entity<app::PhoenixApp>>,
+    window: Option<gpui::AnyWindowHandle>,
+}
+
+impl gpui::Global for MainWindowHolder {}
+
+fn attach_close_handler(view: &gpui::Entity<app::PhoenixApp>, window: &mut gpui::Window, cx: &mut App) {
+    let weak = view.downgrade();
+    window.on_window_should_close(cx, move |w, cx| {
+        if let Some(view) = weak.upgrade() {
+            view.update(cx, |app, _| app.persist_chat_position());
+        }
+        let hide = !shortcuts::escape::quitting()
+            && tray::running()
+            && weak.upgrade().is_some_and(|v| v.read(cx).prefs.local.minimize_to_tray);
+        if hide {
+            if phoenix_desktop::main_window::is_wayland() {
+                if let Some(view) = weak.upgrade() {
+                    view.update(cx, |app, cx| app.prepare_window_hide(cx));
+                }
+                if cx.has_global::<MainWindowHolder>() {
+                    cx.global_mut::<MainWindowHolder>().window = None;
+                }
+                cx.set_quit_mode(gpui::QuitMode::Explicit);
+                return true;
+            }
+            w.minimize_window();
+            return false;
+        }
+        if cx.has_global::<MainWindowHolder>() {
+            let h = cx.global_mut::<MainWindowHolder>();
+            h.window = None;
+            h.app = None;
+        }
+        cx.set_quit_mode(gpui::QuitMode::Default);
+        true
+    });
+}
+
+pub fn ensure_main_window(cx: &mut App) -> Option<gpui::AnyWindowHandle> {
+    if let Some(handle) = cx.try_global::<MainWindowHolder>().and_then(|h| h.window)
+        && cx.windows().contains(&handle)
+    {
+        return Some(handle);
+    }
+    let view = cx.try_global::<MainWindowHolder>()?.app.clone()?;
+    cx.set_quit_mode(gpui::QuitMode::Default);
+    let opts = window_options(cx);
+    let handle = cx
+        .open_window(opts, move |window, cx| {
+            window.set_window_title("Discord Phoenix");
+            view.update(cx, |app, cx| app.rebind_window(window, cx));
+            attach_close_handler(&view, window, cx);
+            view.read(cx).focus.clone().focus(window, cx);
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+        .ok()
+        .map(Into::into);
+    if cx.has_global::<MainWindowHolder>() {
+        cx.global_mut::<MainWindowHolder>().window = handle;
+    }
+    if handle.is_some() {
+        automation::start(handle, cx);
+    }
+    handle
+}
+
 pub fn open_main_window(backend: Arc<dyn backend::Backend>, cx: &mut App) -> Option<gpui::AnyWindowHandle> {
     tray::spawn(cx);
+    tray::set_reopen(cx, |cx| {
+        let _ = ensure_main_window(cx);
+    });
     notifications::spawn(cx);
+    cx.set_global(MainWindowHolder { app: None, window: None });
     let opts = window_options(cx);
     perf::mark("main_window_start");
-    cx.open_window(opts, move |window, cx| {
-        window.set_window_title("Discord Phoenix");
-        let t0 = std::time::Instant::now();
-        let view = cx.new(|cx| app::PhoenixApp::new(backend, window, cx));
-        perf::span("app_view_built", t0);
-        tray::set_target(cx, view.downgrade());
-        deeplink::set_target(view.downgrade(), cx);
-        streamer::watch(view.downgrade(), cx);
-        ui::device_suggest::watch(view.downgrade(), cx);
-        tts::enable_output();
-        let weak = view.downgrade();
-        window.on_window_should_close(cx, move |w, cx| {
-            if let Some(view) = weak.upgrade() {
-                view.update(cx, |app, _| app.persist_chat_position());
+    let handle = cx
+        .open_window(opts, move |window, cx| {
+            window.set_window_title("Discord Phoenix");
+            let t0 = std::time::Instant::now();
+            let view = cx.new(|cx| app::PhoenixApp::new(backend, window, cx));
+            perf::span("app_view_built", t0);
+            if cx.has_global::<MainWindowHolder>() {
+                cx.global_mut::<MainWindowHolder>().app = Some(view.clone());
             }
-            let hide = tray::running() && weak.upgrade().is_some_and(|v| v.read(cx).prefs.local.minimize_to_tray);
-            if hide {
-                w.minimize_window();
-            }
-            !hide
-        });
-        view.read(cx).focus.clone().focus(window, cx);
-        cx.new(|cx| Root::new(view, window, cx))
-    })
-    .ok()
-    .map(Into::into)
+            tray::set_target(cx, view.downgrade());
+            deeplink::set_target(view.downgrade(), cx);
+            streamer::watch(view.downgrade(), cx);
+            ui::device_suggest::watch(view.downgrade(), cx);
+            tts::enable_output();
+            attach_close_handler(&view, window, cx);
+            view.read(cx).focus.clone().focus(window, cx);
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+        .ok()
+        .map(Into::into);
+    if cx.has_global::<MainWindowHolder>() {
+        cx.global_mut::<MainWindowHolder>().window = handle;
+    }
+    handle
 }
