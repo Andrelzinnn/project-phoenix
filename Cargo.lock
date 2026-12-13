@@ -7587,6 +7587,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "zbus 5.19.0",
 ]

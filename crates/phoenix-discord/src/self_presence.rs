@@ -5,7 +5,7 @@ use phoenix_api::{
     rest::settings::CustomStatusProto,
 };
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{
     Arc, Once,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -25,6 +25,7 @@ pub struct Custom {
 pub struct Local {
     pub status: Option<String>,
     pub custom: Option<Custom>,
+    pub rpc: BTreeMap<String, Value>,
     pub afk_timeout: Option<u32>,
     pub idle_since: u64,
     pub afk: bool,
@@ -37,6 +38,7 @@ static IDLE_SINCE: AtomicU64 = AtomicU64::new(0);
 static AFK: AtomicBool = AtomicBool::new(false);
 static LOCKED_SINCE: AtomicU64 = AtomicU64::new(0);
 static WATCH: Once = Once::new();
+static RPC: Mutex<BTreeMap<String, Value>> = Mutex::new(BTreeMap::new());
 const PRESENCE_LIMIT: usize = 5;
 const PRESENCE_WINDOW: Duration = Duration::from_secs(20);
 
@@ -121,13 +123,21 @@ impl Local {
             s => s,
         }
         .to_owned();
-        let activities = match &self.custom {
-            Some(c) if status != "invisible" && (c.proto.expires_at_ms == 0 || c.proto.expires_at_ms > now_ms) => {
-                vec![activity(c, &animated)]
+        let mut activities = Vec::new();
+        if status != "invisible" {
+            if let Some(c) = &self.custom
+                && (c.proto.expires_at_ms == 0 || c.proto.expires_at_ms > now_ms)
+            {
+                activities.push(activity(c, &animated));
             }
-            _ => Vec::new(),
-        };
-        UpdatePresence { since: self.idle_since, activities, status, afk: self.afk }
+            activities.extend(self.rpc.values().cloned());
+        }
+        UpdatePresence {
+            since: self.idle_since,
+            activities,
+            status,
+            afk: self.afk,
+        }
     }
 }
 
@@ -207,7 +217,12 @@ pub(super) fn resend(s: &Arc<super::Session>) {
 fn send_with(s: &Arc<super::Session>, force: bool) {
     let p = {
         let mut l = s.presence.lock();
-        (l.idle_since, l.afk) = effective_idle(IDLE_SINCE.load(Ordering::Relaxed), AFK.load(Ordering::Relaxed), LOCKED_SINCE.load(Ordering::Relaxed));
+       (l.idle_since, l.afk) = effective_idle(
+            IDLE_SINCE.load(Ordering::Relaxed),
+            AFK.load(Ordering::Relaxed),
+            LOCKED_SINCE.load(Ordering::Relaxed),
+        );
+        l.rpc = RPC.lock().clone();
         l.payload(now_ms(), |e| emoji_animated(&s.cache, e))
     };
     let gate = SENT.lock().gate(&p, force, Instant::now());
@@ -298,6 +313,34 @@ fn settings_update(data: &Value) -> Option<(Vec<u8>, bool)> {
     }
     let raw = base64::engine::general_purpose::STANDARD.decode(s.get("proto")?.as_str()?.trim()).ok()?;
     Some((raw, data.get("partial").and_then(Value::as_bool).unwrap_or(false)))
+}
+
+pub(super) fn set_rpc(s: &Arc<super::Session>, socket_id: String, act: Option<Value>) {
+    let changed = {
+        let mut map = RPC.lock();
+        match act {
+            Some(v) => map.insert(socket_id, v.clone()) != Some(v),
+            None => map.remove(&socket_id).is_some(),
+        }
+    };
+    if changed {
+        send(s);
+    }
+}
+
+pub(super) fn clear_rpc(s: &Arc<super::Session>) {
+    let changed = {
+        let mut map = RPC.lock();
+        if map.is_empty() {
+            false
+        } else {
+            map.clear();
+            true
+        }
+    };
+    if changed {
+        send(s);
+    }
 }
 
 #[cfg(test)]
@@ -447,5 +490,22 @@ mod tests {
         assert!(partial);
         assert_eq!(Local::from_proto(&raw).status(), "dnd");
         assert!(settings_update(&json!({"settings": {"type": 2, "proto": ""}})).is_none());
+    }
+    #[test]
+    fn rpc_activities_are_included_except_when_invisible() {
+        let c = CustomStatusProto {
+            text: "coding".into(),
+            ..Default::default()
+        };
+        let mut l = Local::from_proto(&settings(Some("online"), Some(&c)));
+        let rpc = json!({"name": "Apple Music", "type": 2, "details": "Track"});
+        l.rpc.insert("0".into(), rpc.clone());
+
+        let activities = l.payload(0, |_| false).activities;
+        assert_eq!(activities.len(), 2);
+        assert_eq!(activities[1], rpc);
+
+        l.set_status("invisible");
+        assert!(l.payload(0, |_| false).activities.is_empty());
     }
 }

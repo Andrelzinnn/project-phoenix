@@ -123,17 +123,7 @@ pub fn activity_header(a: &Activity) -> Option<SharedString> {
 
 pub fn activity_block(a: &Activity, big: bool, bot: bool) -> Option<AnyElement> {
     let title = activity_header(a)?;
-    let spotify = a.is_spotify();
-    let line1 = if spotify { a.details.clone() } else if a.kind == ActivityKind::Streaming { a.details.clone().or_else(|| Some(a.name.clone())) } else { Some(a.name.clone()) };
-    let mut lines: Vec<SharedString> = Vec::new();
-    if spotify {
-        if let Some(s) = &a.state {
-            lines.push(phoenix_i18n::t!("activity.by", s = s));
-        }
-    } else {
-        lines.extend(a.details.clone().filter(|_| a.kind != ActivityKind::Streaming));
-        lines.extend(a.state.clone());
-    }
+    let (line1, mut lines) = activity_lines(a);
     if let Some(start) = a.start.filter(|_| !bot) {
         let mins = (chrono::Utc::now().timestamp_millis() - start).max(0) / 60_000;
         lines.push(if mins >= 60 { format!("{}:{:02}:00", mins / 60, mins % 60) } else { format!("{mins}:00") }.into());
@@ -471,6 +461,29 @@ pub fn mutual_tab_label<N: PartialEq + Default + std::fmt::Display>(n: N, none: 
     if n == N::default() { phoenix_i18n::t!(none) } else { phoenix_i18n::t!(some, n = n) }
 }
 
+fn activity_lines(a: &Activity) -> (Option<SharedString>, Vec<SharedString>) {
+    let listening = a.kind == ActivityKind::Listening;
+    let line1 = if listening || a.kind == ActivityKind::Streaming {
+        a.details.clone().or_else(|| Some(a.name.clone()))
+    } else {
+        Some(a.name.clone())
+    };
+    let mut lines = Vec::new();
+    if listening {
+        if let Some(s) = &a.state {
+            lines.push(phoenix_i18n::t!("activity.by", s = s));
+        }
+    } else {
+        lines.extend(
+            a.details
+                .clone()
+                .filter(|_| a.kind != ActivityKind::Streaming),
+        );
+        lines.extend(a.state.clone());
+    }
+    (line1, lines)
+}
+
 pub const ROLE_ROW_W: f32 = 268.;
 pub const FULL_ROLE_ROW_W: f32 = 336.;
 
@@ -574,7 +587,7 @@ mod role_fit_tests {
 
 #[cfg(test)]
 mod activity_header_tests {
-    use super::activity_header;
+    use super::{activity_header, activity_lines};
     use phoenix_backend::types::presence::{Activity, ActivityKind};
 
     fn streaming(name: &str) -> Activity {
@@ -621,6 +634,27 @@ mod activity_header_tests {
         let mut custom = streaming("x");
         custom.kind = ActivityKind::Custom;
         assert_eq!(activity_header(&custom), None);
+    }
+
+    #[test]
+    fn any_listening_activity_uses_music_layout() {
+        let mut a = Activity {
+            kind: ActivityKind::Listening,
+            name: "Apple Music".into(),
+            details: Some("G.O.A.T.".into()),
+            state: Some("The Notorious B.I.G.".into()),
+            ..Default::default()
+        };
+        let (line1, lines) = activity_lines(&a);
+        assert_eq!(line1.as_deref(), Some("G.O.A.T."));
+        assert_eq!(
+            lines,
+            vec![phoenix_i18n::t!("activity.by", s = "The Notorious B.I.G.")]
+        );
+
+        a.details = None;
+        let (line1, _) = activity_lines(&a);
+        assert_eq!(line1.as_deref(), Some("Apple Music"));
     }
 }
 

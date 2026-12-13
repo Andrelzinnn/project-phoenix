@@ -1,4 +1,5 @@
 pub mod actions_exec;
+pub mod arrpc;
 pub mod commands_exec;
 pub mod convert;
 pub mod dave_key;
@@ -438,6 +439,7 @@ fn start_session(
     *inner.session.lock() = Some(session.clone());
     let afk_timeout = session.presence.lock().afk_timeout;
     self_presence::watch_idle(inner, afk_timeout);
+    arrpc::watch(inner);
     network::watch(inner);
     for page in std::mem::take(&mut *inner.pre_session_pages.lock()) {
         ensure_message_authors(inner, &session, &page);
