@@ -63,16 +63,6 @@ parking_lot = "0.13"
 tracing = "0.1"
 notify = { version = "9", optional = true }
 
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-notify-rust = "4.19"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5.19", default-features = false, features = ["async-io"] }
-libc = "0.2"
-raw-window-handle = "0.6"
-wayland-client = { version = "0.31", features = ["system"] }
-wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-
 [features]
 hot-reload = ["dep:notify", "phoenix-theme/hot-reload"]
 dev-tools = []

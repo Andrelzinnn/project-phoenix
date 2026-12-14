@@ -16,8 +16,21 @@ opt-level = 3
 
 [profile.daily]
 inherits = "release"
+opt-level = "s"
 lto = "thin"
 codegen-units = 16
+
+[profile.daily.package.phoenix-voice]
+opt-level = 3
+
+[profile.daily.package.gpui-pre]
+opt-level = 2
+
+[profile.daily.package.gpui-pre-wgpu]
+opt-level = 2
+
+[profile.daily.package.image]
+opt-level = 2
 
 [profile.bench]
 inherits = "release"

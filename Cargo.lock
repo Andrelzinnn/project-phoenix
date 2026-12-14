@@ -7372,9 +7372,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
- "libc",
  "notify 9.0.0",
- "notify-rust",
  "parking_lot 0.13.0",
  "phoenix-actions",
  "phoenix-api",
@@ -7414,12 +7412,8 @@ dependencies = [
  "phoenix-voice-session",
  "phoenix-voice-ui",
  "png 0.18.1",
- "raw-window-handle",
  "serde_json",
  "tracing",
- "wayland-client",
- "wayland-protocols",
- "zbus 5.19.0",
 ]
 
 [[package]]
