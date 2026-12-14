@@ -1906,7 +1906,10 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
         if let Some(tile) = self.tiles_by_key.get(&key) {
             return Ok(Some(*tile));
         }
-        let previous = self.streams.get(&stream).and_then(|k| self.tiles_by_key.get(k).map(|t| (k.clone(), *t)));
+        let previous = self
+            .streams
+            .get(&stream)
+            .and_then(|k| self.tiles_by_key.get(k).map(|t| (k.clone(), *t)));
         let Some((size, bytes)) = build()? else {
             return Ok(None);
         };
@@ -3471,7 +3474,7 @@ pub(crate) fn decode_static_image_from_decoder(
     Ok(SmallVec::from_elem(Frame::new(data), 1))
 }
 
-const ANIMATION_BYTE_BUDGET: usize = 96 << 20;
+const ANIMATION_BYTE_BUDGET: usize = 16 << 20;
 
 fn frame_ms(frame: &Frame) -> f64 {
     let (numer, denom) = frame.delay().numer_denom_ms();
@@ -3649,9 +3652,9 @@ impl Image {
         };
         let frames = decode_raster_image(&self.bytes, format)?;
         let source = self.clone();
-        Ok(Arc::new(RenderImage::new(frames).with_redecode(move || {
-            decode_raster_image(&source.bytes, format).ok()
-        })))
+        Ok(Arc::new(RenderImage::new(frames).with_redecode(
+            move || decode_raster_image(&source.bytes, format).ok(),
+        )))
     }
 
     /// Convert the clipboard image to an `ImageData` object.
@@ -3885,17 +3888,30 @@ mod atlas_tests {
     #[test]
     fn stream_frames_reuse_the_previous_tile_when_the_size_matches() -> Result<()> {
         let mut state = AtlasState::new(RecordingAtlasBackend::default());
-        let first = state.get_or_replace_stream(7, image_key(1), &mut build_tile)?.context("first")?;
-        let second = state.get_or_replace_stream(7, image_key(2), &mut build_tile)?.context("second")?;
+        let first = state
+            .get_or_replace_stream(7, image_key(1), &mut build_tile)?
+            .context("first")?;
+        let second = state
+            .get_or_replace_stream(7, image_key(2), &mut build_tile)?
+            .context("second")?;
         assert_eq!(first, second);
         assert_eq!((state.backend.insert_calls, state.backend.updates), (1, 1));
         assert!(!state.contains(&image_key(1)) && state.contains(&image_key(2)));
         state.remove(&image_key(1));
         assert!(state.backend.removed_tiles.is_empty());
-        let other = state.get_or_replace_stream(8, image_key(3), &mut build_tile)?.context("other stream")?;
+        let other = state
+            .get_or_replace_stream(8, image_key(3), &mut build_tile)?
+            .context("other stream")?;
         assert_ne!(other, second);
-        let bigger = Size { width: DevicePixels(TILE_SIZE.width.0 * 2), height: TILE_SIZE.height };
-        let resized = state.get_or_replace_stream(7, image_key(4), &mut || Ok(Some((bigger, Cow::Borrowed(&[0u8; 0][..])))))?.context("resized")?;
+        let bigger = Size {
+            width: DevicePixels(TILE_SIZE.width.0 * 2),
+            height: TILE_SIZE.height,
+        };
+        let resized = state
+            .get_or_replace_stream(7, image_key(4), &mut || {
+                Ok(Some((bigger, Cow::Borrowed(&[0u8; 0][..]))))
+            })?
+            .context("resized")?;
         assert_ne!(resized, second);
         assert_eq!(state.backend.insert_calls, 3);
         assert!(state.contains(&image_key(2)));
