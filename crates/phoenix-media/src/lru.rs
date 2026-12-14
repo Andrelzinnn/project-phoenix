@@ -14,8 +14,10 @@ use gpui::{
 };
 
 pub const BUDGET_BYTES: u64 = 48 * 1024 * 1024;
-pub const RECENT_EXTRA_BYTES: u64 = 48 * 1024 * 1024;
-const HOT_IDLE_BYTES: u64 = 16 * 1024 * 1024;
+pub const RECENT_EXTRA_BYTES: u64 = 24 * 1024 * 1024;
+const HOT_IDLE_BYTES: u64 = 12 * 1024 * 1024;
+const REGION_CLOSE_DELAY: Duration = Duration::from_millis(350);
+const REGION_LOTTIE_MAX_AGE: Duration = Duration::from_millis(250);
 const COLD_MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const COLD_LEVEL: i32 = 1;
 const RECENT_CONTEXTS: usize = 6;
@@ -39,6 +41,13 @@ const REGIONS: usize = 16;
 
 fn laid_out(region: usize) -> u64 {
     LAID_OUT.with_borrow(|l| l.get(region).copied().unwrap_or(0))
+}
+
+fn bump_region(region: usize) {
+    let region = region.min(REGIONS - 1);
+    if region != 0 {
+        LAID_OUT.with_borrow_mut(|l| l[region] += 1);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -418,6 +427,30 @@ impl LruImageCache {
         }
     }
 
+    fn evict_region(&mut self, region: usize, window: &mut Window, cx: &mut App) {
+        let region = region.min(REGIONS - 1);
+        let keys: Vec<u64> = self
+            .items
+            .iter()
+            .filter_map(|(k, e)| {
+                (e.seen.region == region && e.off_screen() && e.held().is_none_or(|(img, _)| Arc::strong_count(&img) <= 2)).then_some(*k)
+            })
+            .collect();
+        let mut freed = false;
+        for k in keys {
+            READY.with_borrow_mut(|r| r.remove(&k));
+            if let Some(mut e) = self.items.remove(&k) {
+                e.release(Some(&mut *window), cx);
+                freed = true;
+            }
+        }
+        self.evict(0, window, cx);
+        if freed {
+            phoenix_base::memory::trim_current_thread();
+            phoenix_base::memory::release_soon();
+        }
+    }
+
     fn cool(&mut self, entries: &mut [Candidate], window: &mut Window, cx: &mut App) -> bool {
         let mut freed = false;
         entries.sort_unstable_by_key(|c| std::cmp::Reverse((c.frame, c.key)));
@@ -609,7 +642,25 @@ pub fn schedule_sweep(window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(KEEP_FOR + Duration::from_millis(250)).await;
-        let _ = cx.update_window(handle, |_, window, cx| sweep(window, cx));
+        let _ = cx.update_window(handle, |_, window, cx| {
+            sweep(window, cx);
+            crate::lottie::sweep_idle(KEEP_FOR, cx);
+        });
+    })
+    .detach();
+}
+
+pub fn close_region(region: usize, window: &mut Window, cx: &mut App) {
+    bump_region(region);
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(REGION_CLOSE_DELAY).await;
+        let _ = cx.update_window(handle, |_, window, cx| {
+            if let Some(cache) = chat() {
+                cache.update(cx, |c, cx| c.evict_region(region, window, cx));
+            }
+            crate::lottie::sweep_idle(REGION_LOTTIE_MAX_AGE, cx);
+        });
     })
     .detach();
 }
@@ -754,5 +805,21 @@ mod tests {
     fn keeps_everything_under_budget() {
         let mut e = vec![c(Tier::Old, 1, 10, 40), c(Tier::Old, 2, 20, 40)];
         assert!(select_evictions(&mut e, 100, 0).is_empty());
+    }
+
+    #[test]
+    fn bump_region_marks_closed_region_off_screen_only() {
+        let target = Seen::default().load(4, laid_out(4), 10);
+        let other = Seen::default().load(5, laid_out(5), 10);
+        let root = Seen::default().load(0, 0, 10);
+        assert!(!target.left_screen());
+        assert!(!other.left_screen());
+        assert!(!root.left_screen());
+
+        bump_region(4);
+        bump_region(0);
+        assert!(target.left_screen());
+        assert!(!other.left_screen());
+        assert!(!root.left_screen());
     }
 }

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;
 const CURRENT: &str = "current.json";
 const BUILD_PREFIX: &str = "b-";
 

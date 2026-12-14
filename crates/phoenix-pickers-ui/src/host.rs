@@ -43,4 +43,5 @@ pub trait PickerHost: phoenix_host::AppHost + PickersHost {
     fn picker_take_reply(&mut self) -> Option<(Id, bool)> {
         None
     }
+    fn picker_closed(&self, _window: &mut Window, _cx: &mut App) {}
 }

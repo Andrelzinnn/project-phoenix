@@ -9,7 +9,7 @@ use crate::gateway::GatewayEvent;
 use crate::models::*;
 
 pub const DEFAULT_MESSAGE_CAP: usize = 200;
-pub const MESSAGE_CHANNEL_CAP: usize = 96;
+pub const MESSAGE_CHANNEL_CAP: usize = 32;
 
 #[derive(Default)]
 struct State {
@@ -22,6 +22,8 @@ struct State {
     private_channels: Vec<ChannelId>,
     members: HashMap<(GuildId, UserId), Arc<Member>>,
     messages: HashMap<ChannelId, VecDeque<Arc<Message>>>,
+    message_access: HashMap<ChannelId, u64>,
+    message_tick: u64,
     voice_states: HashMap<(Option<GuildId>, UserId), Arc<VoiceState>>,
     relationships: HashMap<UserId, Arc<Relationship>>,
     read_state: Option<Value>,
@@ -50,13 +52,24 @@ impl std::fmt::Debug for Cache {
     }
 }
 
-fn trim_message_channels(messages: &mut HashMap<ChannelId, VecDeque<Arc<Message>>>, keep: ChannelId) {
-    if messages.len() <= MESSAGE_CHANNEL_CAP {
-        return;
-    }
-    let oldest = messages.iter().filter(|(c, _)| **c != keep).min_by_key(|(_, q)| q.back().map(|m| m.id)).map(|(c, _)| *c);
-    if let Some(c) = oldest {
-        messages.remove(&c);
+fn trim_message_channels(
+    messages: &mut HashMap<ChannelId, VecDeque<Arc<Message>>>,
+    access: &mut HashMap<ChannelId, u64>,
+    keep: ChannelId,
+) {
+    while messages.len() > MESSAGE_CHANNEL_CAP {
+        let victim = messages
+            .iter()
+            .filter(|(c, _)| **c != keep)
+            .min_by_key(|(c, q)| (access.get(c).copied().unwrap_or(0), q.back().map(|m| m.id)))
+            .map(|(c, _)| *c);
+        match victim {
+            Some(c) => {
+                messages.remove(&c);
+                access.remove(&c);
+            }
+            None => break,
+        }
     }
 }
 
@@ -242,6 +255,9 @@ impl Cache {
     pub fn insert_messages(&self, channel: ChannelId, msgs: impl IntoIterator<Item = Message>) {
         let cap = self.inner.message_cap;
         let mut s = self.inner.state.write();
+        s.message_tick += 1;
+        let tick = s.message_tick;
+        s.message_access.insert(channel, tick);
         let q = s.messages.entry(channel).or_default();
         for m in msgs {
             upsert_message(q, Arc::new(m));
@@ -249,7 +265,8 @@ impl Cache {
         while q.len() > cap {
             q.pop_front();
         }
-        trim_message_channels(&mut s.messages, channel);
+        let state = &mut *s;
+        trim_message_channels(&mut state.messages, &mut state.message_access, channel);
         drop(s);
         self.bump();
     }
@@ -488,6 +505,7 @@ impl Cache {
             GatewayEvent::ChannelDelete(c) | GatewayEvent::ThreadDelete(c) => {
                 let cached = s.channels.remove(&c.id);
                 s.messages.remove(&c.id);
+                s.message_access.remove(&c.id);
                 if let Some(g) = c.guild_id.or_else(|| cached.and_then(|channel| channel.guild_id)) {
                     if let Some(v) = s.guild_channels.get_mut(&g) {
                         v.retain(|x| *x != c.id);
@@ -522,7 +540,9 @@ impl Cache {
                 while q.len() > cap {
                     q.pop_front();
                 }
-                trim_message_channels(&mut s.messages, channel);
+                s.message_access.entry(channel).or_insert(0);
+                let state = &mut *s;
+                trim_message_channels(&mut state.messages, &mut state.message_access, channel);
             }
             GatewayEvent::MessageUpdate(v) => {
                 let (Some(cid), Some(mid)) = (snowflake_field(v, "channel_id"), snowflake_field(v, "id")) else { return false };
@@ -698,6 +718,7 @@ fn remove_guild(s: &mut State, id: GuildId) {
         for c in chs {
             s.channels.remove(&c);
             s.messages.remove(&c);
+            s.message_access.remove(&c);
         }
     }
     s.members.retain(|(g, _), _| *g != id);
@@ -782,5 +803,36 @@ mod tests {
         assert!(!cache.apply(&parse_dispatch("GUILD_MEMBER_LIST_UPDATE", list)));
         assert!(cache.member(Snowflake(300000000000000001), Snowflake(901)).is_some());
         assert_eq!(cache.version(), v);
+    }
+
+    #[test]
+    fn prunes_passive_and_least_recently_opened_channels_beyond_cap() {
+        let cache = Cache::default();
+        let make_msg = |ch: u64, id: u64| Message {
+            id: Snowflake(id),
+            channel_id: Snowflake(ch),
+            author: User { id: Snowflake(1), username: "u".into(), ..Default::default() },
+            content: "hi".into(),
+            ..Default::default()
+        };
+
+        for i in 1..=MESSAGE_CHANNEL_CAP as u64 {
+            cache.insert_messages(Snowflake(i), [make_msg(i, 1000 + i)]);
+        }
+
+        // A passive MessageCreate on an unopened channel pushes count past the cap and keeps the new channel,
+        // pruning the least recently opened channel (channel 1).
+        let passive_a = MESSAGE_CHANNEL_CAP as u64 + 10;
+        let passive_b = MESSAGE_CHANNEL_CAP as u64 + 11;
+        cache.apply(&GatewayEvent::MessageCreate(Box::new(make_msg(passive_a, 9001))));
+        assert!(cache.messages(Snowflake(1)).is_empty());
+        assert!(!cache.messages(Snowflake(passive_a)).is_empty());
+
+        // Another passive MessageCreate prunes the previous passive channel (tick 0) before active opened channels.
+        cache.apply(&GatewayEvent::MessageCreate(Box::new(make_msg(passive_b, 9002))));
+        assert!(cache.messages(Snowflake(passive_a)).is_empty());
+        assert!(!cache.messages(Snowflake(2)).is_empty());
+        assert!(!cache.messages(Snowflake(passive_b)).is_empty());
+        assert!(cache.inner.state.read().messages.len() <= MESSAGE_CHANNEL_CAP);
     }
 }

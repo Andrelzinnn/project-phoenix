@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt::Write as _, sync::Arc, time::Instant};
+use std::{collections::HashMap, fmt::Write as _, sync::Arc, time::{Duration, Instant}};
 
 use gpui::{App, AppContext as _, Global, ImageCacheError, RenderImage, SharedString, SvgRenderer};
 use serde_json::Value;
@@ -664,6 +664,42 @@ struct Store {
 
 impl Global for Store {}
 
+fn collect_idle_evictions(
+    anims: &mut HashMap<SharedString, (State, Instant, bool)>,
+    max_age: Duration,
+    now: Instant,
+) -> Vec<Arc<RenderImage>> {
+    let stale: Vec<SharedString> = anims
+        .iter()
+        .filter_map(|(k, (st, used, _))| {
+            let State::Ready(img) = st else { return None };
+            (now.saturating_duration_since(*used) >= max_age && Arc::strong_count(img) <= 1).then(|| k.clone())
+        })
+        .collect();
+    stale
+        .into_iter()
+        .filter_map(|k| match anims.remove(&k) {
+            Some((State::Ready(img), _, _)) => Some(img),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn sweep_idle(max_age: Duration, cx: &mut App) {
+    if !cx.has_global::<Store>() {
+        return;
+    }
+    let evicted = collect_idle_evictions(&mut cx.global_mut::<Store>().anims, max_age, Instant::now());
+    if evicted.is_empty() {
+        return;
+    }
+    for img in evicted {
+        cx.drop_image(img, None);
+    }
+    phoenix_base::memory::trim_current_thread();
+    phoenix_base::memory::release_soon();
+}
+
 fn evict_if_full(anims: &mut HashMap<SharedString, (State, Instant, bool)>, still: bool) -> Option<Arc<RenderImage>> {
     let cap = if still { MAX_STILLS } else { MAX_ANIMS };
     let count = anims.values().filter(|(_, _, entry_still)| *entry_still == still).count();
@@ -903,5 +939,31 @@ mod tests {
         assert!(evict_if_full(&mut anims, true).is_none());
         assert!(!anims.contains_key("still-0"));
         assert!(anims.contains_key("anim-1"));
+    }
+
+    #[test]
+    fn idle_sweep_drops_only_unreferenced_stale_ready_entries() {
+        let img = |v: u8| Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_pixel(2, 2, image::Rgba([v, v, v, 255])))]));
+        let now = Instant::now();
+        let max_age = Duration::from_millis(250);
+        let stale_at = now - Duration::from_millis(300);
+        let recent_at = now - Duration::from_millis(100);
+
+        let shared = img(2);
+        let pinned = shared.clone();
+        let mut anims = HashMap::new();
+        anims.insert(SharedString::from("loading"), (State::Loading, stale_at, false));
+        anims.insert(SharedString::from("recent"), (State::Ready(img(1)), recent_at, false));
+        anims.insert(SharedString::from("shared"), (State::Ready(shared), stale_at, true));
+        anims.insert(SharedString::from("stale"), (State::Ready(img(3)), stale_at, true));
+
+        let evicted = collect_idle_evictions(&mut anims, max_age, now);
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].as_bytes(0), Some([3, 3, 3, 255].repeat(4).as_slice()));
+        assert!(anims.contains_key("loading"));
+        assert!(anims.contains_key("recent"));
+        assert!(anims.contains_key("shared"));
+        assert!(!anims.contains_key("stale"));
+        drop(pinned);
     }
 }

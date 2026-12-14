@@ -15,7 +15,7 @@ use std::{
 use parking_lot::Mutex;
 use phoenix_api::{GatewayEvent, models as api};
 
-const MEM_CAP: usize = 64;
+const MEM_CAP: usize = 24;
 const PAGE: usize = 50;
 const DISK_CAP: usize = 400;
 

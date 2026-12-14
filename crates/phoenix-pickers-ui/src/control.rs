@@ -70,6 +70,7 @@ pub fn close<H: PickerHost>(app: &mut H, window: &mut Window, cx: &mut Context<H
             prefs.newly_mark_pending(g.0, n.0, chrono::Utc::now().timestamp_millis());
         }
         app.picker_restore_focus(op.target, window, cx);
+        app.picker_closed(window, cx);
         phoenix_media::lru::schedule_sweep(window, cx);
         cx.notify();
     }

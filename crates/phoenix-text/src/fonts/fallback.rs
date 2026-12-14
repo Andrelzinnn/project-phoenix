@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::OnceLock};
 const PREFIX: &str = "Phx ";
 pub const EMOJI_FAMILY: &str = "Noto Color Emoji";
 const STACK: [&str; 4] = ["Noto Sans", "Helvetica Neue", "Helvetica", "Arial"];
-const RENAMED: usize = 24;
+const RENAMED: usize = 8;
 const SELECTOR_SUFFIX: &str = "Selector";
 
 const EMOJI_PRESENTATION: [(u32, u32); 81] = [
@@ -298,7 +298,7 @@ fn sorted_faces() -> Vec<SortedFace> {
         .collect()
 }
 
-const SORTED_FACES: usize = 48;
+const SORTED_FACES: usize = 24;
 
 pub fn plan(
     stack: &[(String, String)],

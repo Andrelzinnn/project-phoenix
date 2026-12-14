@@ -229,6 +229,7 @@ impl phoenix_pickers_ui::host::PickerHost for PhoenixApp {
     }
 
     fn picker_deferred(el: AnyElement) -> AnyElement {
+        let el = crate::media::lru::tracked(crate::ui::region::Kind::Picker as usize + 1, el);
         crate::media::lru::deferred_full(el).with_priority(50).into_any_element()
     }
 
@@ -269,5 +270,9 @@ impl phoenix_pickers_ui::host::PickerHost for PhoenixApp {
 
     fn picker_take_reply(&mut self) -> Option<(crate::model::Id, bool)> {
         self.take_composer_reply()
+    }
+
+    fn picker_closed(&self, window: &mut Window, cx: &mut App) {
+        crate::media::lru::close_region(crate::ui::region::Kind::Picker as usize + 1, window, cx);
     }
 }
