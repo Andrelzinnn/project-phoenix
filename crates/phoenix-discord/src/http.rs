@@ -47,6 +47,21 @@ impl CdnHttpClient {
     }
 }
 
+fn unexpected_media_response(url: &str, content_type: &str) -> bool {
+    let ct = content_type.trim().to_ascii_lowercase();
+    if ct.starts_with("text/html") || ct.starts_with("image/avif") {
+        return true;
+    }
+    if ct.starts_with("video/") {
+        let path = url.split(['?', '#']).next().unwrap_or(url);
+        let is_video_ext = path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("webm") || ext.eq_ignore_ascii_case("mov"));
+        return !is_video_ext;
+    }
+    false
+}
+
 impl HttpClient for CdnHttpClient {
     fn user_agent(&self) -> Option<&HeaderValue> {
         Some(&self.user_agent)
@@ -83,11 +98,9 @@ impl HttpClient for CdnHttpClient {
                 if (200..300).contains(&status)
                     && let Some((_, ct)) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
                     && let Ok(ct) = std::str::from_utf8(ct)
+                    && unexpected_media_response(&url, ct)
                 {
-                    let ct_lower = ct.trim().to_ascii_lowercase();
-                    if ct_lower.starts_with("video/") || ct_lower.starts_with("text/html") || ct_lower.starts_with("image/avif") {
-                        tracing::warn!(url = %url, content_type = %ct, "non-decodable media response");
-                    }
+                    tracing::warn!(url = %url, content_type = %ct, "non-decodable media response");
                 }
                 let body = resp.bytes().await?;
                 Ok::<_, reqwest::Error>((status, headers, body))
@@ -105,7 +118,7 @@ impl HttpClient for CdnHttpClient {
 
 #[cfg(test)]
 mod tests {
-    use super::host_allowed;
+    use super::{host_allowed, unexpected_media_response};
 
     #[test]
     fn only_discord_media_hosts() {
@@ -118,5 +131,21 @@ mod tests {
         assert!(host_allowed("https://c.tenor.com/abc/cat.gif"));
         assert!(!host_allowed("https://cdn.discordapp.com.evil.example/x.png"));
         assert!(host_allowed("https://i.scdn.co/image/ab67616d0000b2739e1cfc756886ac782e363d79"));
+    }
+
+    #[test]
+    fn unexpected_media_response_ignores_actual_video_urls_and_flags_mismatches() {
+        assert!(!unexpected_media_response(
+            "https://images-ext-1.discordapp.net/external/3L7W/https/static.klipy.com/ii/x/xp6pzy8YBBBOsJ.mp4",
+            "video/mp4",
+        ));
+        assert!(!unexpected_media_response("https://cdn.example.com/clip.webm?v=1", "video/webm"));
+        assert!(!unexpected_media_response("https://cdn.example.com/clip.MOV#t=0", "video/quicktime"));
+        assert!(unexpected_media_response("https://example.com/image.gif", "video/mp4"));
+        assert!(unexpected_media_response("https://example.com/asset", "video/mp4"));
+        assert!(unexpected_media_response("https://example.com/cat.gif", "text/html; charset=utf-8"));
+        assert!(unexpected_media_response("https://example.com/cat.png", "image/avif"));
+        assert!(!unexpected_media_response("https://example.com/cat.gif", "image/gif"));
+        assert!(!unexpected_media_response("https://example.com/cat.webp", "image/webp"));
     }
 }

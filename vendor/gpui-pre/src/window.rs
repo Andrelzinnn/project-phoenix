@@ -2230,15 +2230,11 @@ impl Window {
                 // synchronously invoke this callback while App is already borrowed.
                 foreground_executor
                     .spawn(async move {
-                        handle
-                            .update(&mut cx, |_, window, cx| window.appearance_changed(cx))
-                            .with_context(|| {
-                                format!(
-                                    "handling appearance change for window {:?}",
-                                    handle.window_id()
-                                )
-                            })
-                            .log_err();
+                        // Compositors (e.g. Wayland) can fire initial appearance/decoration
+                        // callbacks before `open_window` finishes registering the window in
+                        // `cx.windows` (which already schedules `appearance_changed`), or after
+                        // close; ignore missing-window errors cleanly.
+                        let _ = handle.update(&mut cx, |_, window, cx| window.appearance_changed(cx));
                     })
                     .detach();
             }

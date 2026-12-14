@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::Method;
@@ -809,12 +811,23 @@ impl RestClient {
     }
 
     pub async fn get_consent(&self) -> Result<Value> {
-        self.call(Method::GET, "/users/@me/consent", Body::None).await
+        const CONSENT_TTL: Duration = Duration::from_secs(300);
+        let mut guard = self.inner.consent.lock().await;
+        if let Some((at, value)) = guard.as_ref()
+            && at.elapsed() < CONSENT_TTL
+        {
+            return Ok(value.clone());
+        }
+        let value: Value = self.call(Method::GET, "/users/@me/consent", Body::None).await?;
+        *guard = Some((Instant::now(), value.clone()));
+        Ok(value)
     }
 
     pub async fn set_consent(&self, kind: &str, granted: bool) -> Result<()> {
         let (grant, revoke): (Vec<&str>, Vec<&str>) = if granted { (vec![kind], vec![]) } else { (vec![], vec![kind]) };
-        self.call_empty(Method::POST, "/users/@me/consent", Body::Json(json!({ "grant": grant, "revoke": revoke }))).await
+        self.call_empty(Method::POST, "/users/@me/consent", Body::Json(json!({ "grant": grant, "revoke": revoke }))).await?;
+        *self.inner.consent.lock().await = None;
+        Ok(())
     }
 
     pub async fn get_email_settings(&self) -> Result<Value> {
@@ -1157,5 +1170,63 @@ mod tests {
         assert_eq!(proto_delta(&a, &b), vec![0x72, 0x04, 0x0a, 0x02, 0x08, 0x01]);
         assert_eq!(proto_delta(&a, &a), Vec::<u8>::new());
         assert_eq!(proto_delta(&a, &replace_field(&a, 14, &[0x0a, 0x00])), Vec::<u8>::new());
+    }
+
+    #[tokio::test]
+    async fn consent_cache_coalesces_concurrent_reads_and_invalidates_on_set() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            let replies = [
+                ("200 OK", r#"{"usage_statistics":{"consented":false},"personalization":{"consented":true}}"#),
+                ("204 No Content", ""),
+                ("200 OK", r#"{"usage_statistics":{"consented":true},"personalization":{"consented":true}}"#),
+            ];
+            for (status, body) in replies {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                loop {
+                    let mut tmp = [0u8; 1024];
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = &buf[..end];
+                        let len = String::from_utf8_lossy(head)
+                            .lines()
+                            .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<usize>().ok()))
+                            .unwrap_or(0);
+                        if buf.len() >= end + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                requests.push(String::from_utf8(buf).unwrap());
+                let resp = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            requests
+        });
+
+        let rest = RestClient::with_base(Some("t".into()), crate::ClientProperties::linux_desktop(), format!("http://{addr}"));
+        let (a, b, c) = tokio::join!(rest.get_consent(), rest.get_consent(), rest.get_consent());
+        assert_eq!(a.unwrap()["personalization"]["consented"], true);
+        assert_eq!(b.unwrap()["usage_statistics"]["consented"], false);
+        assert_eq!(c.unwrap()["usage_statistics"]["consented"], false);
+
+        rest.set_consent("usage_statistics", true).await.unwrap();
+        let updated = rest.get_consent().await.unwrap();
+        assert_eq!(updated["usage_statistics"]["consented"], true);
+
+        let reqs = server.await.unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert!(reqs[0].starts_with("GET /users/@me/consent "));
+        assert!(reqs[1].starts_with("POST /users/@me/consent "));
+        assert!(reqs[2].starts_with("GET /users/@me/consent "));
     }
 }
