@@ -753,7 +753,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn activate(&self, _ignoring_other_apps: bool) {
-        log::info!("activate is not implemented on Linux, ignoring the call")
+        self.connection.borrow().activate();
     }
 
     fn hide(&self) {

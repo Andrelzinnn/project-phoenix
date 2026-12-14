@@ -1889,6 +1889,20 @@ impl X11Client {
         })
     }
 
+    pub(crate) fn activate(&self) {
+        let target = {
+            let state = self.0.borrow();
+            state
+                .keyboard_focused_window
+                .and_then(|focused_window| state.windows.get(&focused_window))
+                .or_else(|| state.windows.values().next())
+                .map(|window_ref| window_ref.window.clone())
+        };
+        if let Some(window) = target {
+            window.activate();
+        }
+    }
+
     pub(crate) fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
         let state = self.0.borrow();
         let root = state.xcb_connection.setup().roots[state.x_root_index].root;

@@ -1330,6 +1330,7 @@ impl WaylandConnection {
 
         let appearance = state.common.borrow().appearance;
         let compositor_gpu = state.compositor_gpu.take();
+        let should_focus = params.focus;
 
         let (window, surface_id) = WaylandWindow::new(
             handle,
@@ -1344,7 +1345,7 @@ impl WaylandConnection {
             target_output,
         )?;
 
-        if window.0.toplevel().is_some() {
+        if should_focus && window.0.toplevel().is_some() {
             state.consume_startup_activation_token(&window.0.surface());
         }
         state.windows.insert(surface_id, window.0.clone());
@@ -1504,6 +1505,33 @@ impl WaylandConnection {
             .keyboard_focused_window
             .as_ref()
             .map(|window| window.handle())
+    }
+
+    pub(crate) fn activate(&self) {
+        let target = {
+            let mut state = self.0.borrow_mut();
+            let window = state
+                .keyboard_focused_window
+                .as_ref()
+                .filter(|window| window.toplevel().is_some())
+                .cloned()
+                .or_else(|| {
+                    state
+                        .windows
+                        .values()
+                        .find(|window| window.toplevel().is_some())
+                        .cloned()
+                });
+            let Some(window) = window else {
+                return;
+            };
+            if state.startup_activation_token.is_some() {
+                state.consume_startup_activation_token(&window.surface());
+                return;
+            }
+            window
+        };
+        target.activate();
     }
 
     pub(crate) fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
