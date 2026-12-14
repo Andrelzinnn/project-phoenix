@@ -74,11 +74,11 @@ replaces the previous one (`replaces_id`), the channel's notification is closed 
 `CloseNotification` when it is read. A click (`ActionInvoked "default"`) takes the
 `ActivationToken` sent just before (xdg-activation, same path as the tray, `tray::activation`),
 raises the window and opens the channel (`open_channel_chat`; voice channels open their chat,
-like `updateChatOpen`). On Windows, `notify/windows.rs` uses `tauri-winrt-notification` with a
-registered `AppUserModelID`, Start menu shortcut, avatar image (bounded cache pruning), and
-`.on_activated` click routing into `open_target` (`tray::activate` + `open_notification`, pending
-live test; `clear(tag)` stays Linux-only 🟡). macOS and other targets use `notify-rust` (title,
-body, app icon) with no click routing ❌.
+like `updateChatOpen`). On Windows, `notify/windows.rs` uses native `windows` WinRT Toast
+(`ToastNotificationManager`) with a registered `AppUserModelID`, Start menu shortcut, avatar image
+(bounded cache pruning), per-channel `SetTag`/`SetGroup` replacement, `.Activated` click routing into
+`open_target` (`tray::activate` + `open_notification`), and `clear(tag)` via `History()` (pending
+live test 🟡). macOS and other targets use `notify-rust` (title, body, app icon) with no click routing ❌.
 
 ## Real test
 

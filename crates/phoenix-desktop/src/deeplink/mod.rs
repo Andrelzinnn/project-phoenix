@@ -125,9 +125,12 @@ pub fn windows_command(exe: &str) -> String {
 }
 
 pub fn register_protocol() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe = exe.to_string_lossy().into_owned();
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = exe.to_string_lossy().into_owned();
         let key = format!("HKCU\\Software\\Classes\\{PROTOCOL}");
         let icon = format!("\"{exe}\",0");
         let command = windows_command(&exe);
@@ -139,7 +142,10 @@ pub fn register_protocol() -> Result<(), String> {
         ];
         for (k, name, data) in sets {
             let mut cmd = std::process::Command::new("reg");
-            cmd.args(["add", &k, "/f", "/d", data]);
+            cmd.args(["add", &k, "/f", "/d", data])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
             match name {
                 Some(n) => cmd.args(["/v", n]),
                 None => cmd.arg("/ve"),
@@ -149,17 +155,21 @@ pub fn register_protocol() -> Result<(), String> {
                 return Err(format!("reg add {k} failed"));
             }
         }
-        return Ok(());
+        Ok(())
     }
-    if cfg!(target_os = "macos") {
-        return Ok(());
+    #[cfg(target_os = "macos")]
+    {
+        Ok(())
     }
-    let ok = std::process::Command::new("xdg-mime")
-        .args(["default", "discord-phoenix.desktop", &format!("x-scheme-handler/{PROTOCOL}")])
-        .status()
-        .map_err(|e| e.to_string())?
-        .success();
-    if ok { Ok(()) } else { Err("xdg-mime default failed".into()) }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let ok = std::process::Command::new("xdg-mime")
+            .args(["default", "discord-phoenix.desktop", &format!("x-scheme-handler/{PROTOCOL}")])
+            .status()
+            .map_err(|e| e.to_string())?
+            .success();
+        if ok { Ok(()) } else { Err("xdg-mime default failed".into()) }
+    }
 }
 
 pub fn launch_token() -> Option<String> {

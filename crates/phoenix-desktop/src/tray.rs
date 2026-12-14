@@ -462,6 +462,61 @@ impl Menu {
     }
 }
 
+#[cfg(any(windows, test))]
+pub fn taskbar_badge_png(count: u32, unread: bool) -> Option<Vec<u8>> {
+    use image::ImageEncoder;
+    if count == 0 && !unread {
+        return None;
+    }
+    let mut img = image::RgbaImage::new(16, 16);
+    for y in 0..16u32 {
+        for x in 0..16u32 {
+            let dx = x as f32 - 7.5;
+            let dy = y as f32 - 7.5;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d <= 7.5 {
+                let alpha = ((7.5 - d).clamp(0.0, 1.0) * 255.0).round() as u8;
+                img.put_pixel(x, y, image::Rgba([242, 63, 66, alpha]));
+            }
+        }
+    }
+    let glyph = |ch: char| -> [u8; 7] {
+        match ch {
+            '1' => [0b0100, 0b1100, 0b0100, 0b0100, 0b0100, 0b0100, 0b1110],
+            '2' => [0b0110, 0b1001, 0b0001, 0b0010, 0b0100, 0b1000, 0b1111],
+            '3' => [0b1110, 0b0001, 0b0001, 0b0110, 0b0001, 0b0001, 0b1110],
+            '4' => [0b1001, 0b1001, 0b1001, 0b1111, 0b0001, 0b0001, 0b0001],
+            '5' => [0b1111, 0b1000, 0b1110, 0b0001, 0b0001, 0b1001, 0b0110],
+            '6' => [0b0110, 0b1000, 0b1000, 0b1110, 0b1001, 0b1001, 0b0110],
+            '7' => [0b1111, 0b0001, 0b0010, 0b0010, 0b0100, 0b0100, 0b0100],
+            '8' => [0b0110, 0b1001, 0b1001, 0b0110, 0b1001, 0b1001, 0b0110],
+            '9' => [0b0110, 0b1001, 0b1001, 0b0111, 0b0001, 0b0001, 0b0110],
+            '+' => [0b0000, 0b0000, 0b0100, 0b1110, 0b0100, 0b0000, 0b0000],
+            _ => [0; 7],
+        }
+    };
+    let mut draw = |ch: char, ox: u32, oy: u32| {
+        for (ry, bits) in glyph(ch).into_iter().enumerate() {
+            for rx in 0..4u32 {
+                if (bits >> (3 - rx)) & 1 != 0 {
+                    img.put_pixel(ox + rx, oy + ry as u32, image::Rgba([255, 255, 255, 255]));
+                }
+            }
+        }
+    };
+    if count >= 10 {
+        draw('9', 4, 4);
+        draw('+', 8, 4);
+    } else if count > 0 {
+        draw((b'0' + count as u8) as char, 6, 4);
+    }
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(&img, 16, 16, image::ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(out)
+}
+
 #[cfg(windows)]
 mod win {
     use std::collections::HashMap;
@@ -475,7 +530,7 @@ mod win {
 
     use super::{
         Cmd, ID_ACK, ID_DEAFEN, ID_MUTE, ID_OPEN, ID_QUIT, ID_SEP_META, ID_SEP_QUIT, ID_SEP_VOICE, ID_UPDATES, ID_VOICE_SETTINGS, Labels, TrayState,
-        cmd_for_id, deafen_item, menu_ids, mute_item, mute_label,
+        cmd_for_id, deafen_item, menu_ids, mute_item, mute_label, taskbar_badge_png,
     };
     use std::sync::atomic::Ordering;
 
@@ -484,6 +539,7 @@ mod win {
         labels: Labels,
         icons: HashMap<&'static str, Icon>,
         state: TrayState,
+        last_badge: Option<(u32, bool)>,
     }
 
     impl Global for Holder {}
@@ -587,27 +643,111 @@ mod win {
                 return false;
             }
         };
-        cx.set_global(Holder { tray, labels, icons, state });
+        cx.set_global(Holder { tray, labels, icons, state, last_badge: None });
         super::RUNNING.store(true, Ordering::Relaxed);
         true
+    }
+
+    pub fn sync_taskbar_badge(cx: &mut App, count: u32, unread: bool) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::{
+            Win32::{
+                Foundation::HWND,
+                System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize},
+                UI::{
+                    Shell::{ITaskbarList3, TaskbarList},
+                    WindowsAndMessaging::{CreateIconFromResourceEx, DestroyIcon, HICON, LR_DEFAULTCOLOR},
+                },
+            },
+            core::{HSTRING, PCWSTR},
+        };
+        let mut hwnds = Vec::new();
+        for w in cx.windows() {
+            let _ = w.update(cx, |_, window, _| {
+                if let Ok(handle) = HasWindowHandle::window_handle(window)
+                    && let RawWindowHandle::Win32(h) = handle.as_raw()
+                {
+                    hwnds.push(HWND(h.hwnd.get() as *mut core::ffi::c_void));
+                }
+            });
+        }
+        if hwnds.is_empty() {
+            return;
+        }
+        let png = taskbar_badge_png(count, unread);
+        let desc = if count >= 10 {
+            "9+ unread notifications".to_owned()
+        } else if count > 0 {
+            format!("{count} unread notifications")
+        } else {
+            "Unread notifications".to_owned()
+        };
+        // SAFETY: hwnds are valid Win32 window handles owned by GPUI on this thread; COM and HICON are cleaned up before returning.
+        unsafe {
+            let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let res = (|| -> windows::core::Result<()> {
+                let tb: ITaskbarList3 = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
+                tb.HrInit()?;
+                match png {
+                    Some(bytes) => {
+                        let hicon = CreateIconFromResourceEx(&bytes, true, 0x0003_0000, 16, 16, LR_DEFAULTCOLOR)?;
+                        let label = HSTRING::from(&desc);
+                        for hwnd in hwnds {
+                            let _ = tb.SetOverlayIcon(hwnd, hicon, &label);
+                        }
+                        let _ = DestroyIcon(hicon);
+                    }
+                    None => {
+                        for hwnd in hwnds {
+                            let _ = tb.SetOverlayIcon(hwnd, HICON::default(), PCWSTR::null());
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            if init.is_ok() {
+                CoUninitialize();
+            }
+            if let Err(e) = res {
+                tracing::debug!(error = %e, "could not update Windows taskbar badge");
+            }
+        }
+    }
+
+    pub fn reapply_taskbar_badge(cx: &mut App) {
+        let Some((count, unread)) = cx.try_global::<Holder>().map(|h| (h.state.count, h.state.unread)) else {
+            return;
+        };
+        sync_taskbar_badge(cx, count, unread);
     }
 
     pub fn update(st: TrayState, cx: &mut App) {
         if !cx.has_global::<Holder>() {
             return;
         }
-        let h = cx.global_mut::<Holder>();
-        if h.state == st {
-            return;
+        let badge_changed = {
+            let h = cx.global_mut::<Holder>();
+            if h.state == st {
+                return;
+            }
+            if h.state.icon() != st.icon()
+                && let Err(e) = h.tray.set_icon(h.icons.get(st.icon()).cloned())
+            {
+                tracing::warn!(error = %e, "failed to update Windows tray icon");
+            }
+            h.state = st;
+            let menu = build_menu(&h.labels, &st);
+            h.tray.set_menu(Some(Box::new(menu)));
+            let next_badge = (st.count, st.unread);
+            let changed = h.last_badge != Some(next_badge);
+            if changed {
+                h.last_badge = Some(next_badge);
+            }
+            changed
+        };
+        if badge_changed {
+            sync_taskbar_badge(cx, st.count, st.unread);
         }
-        if h.state.icon() != st.icon()
-            && let Err(e) = h.tray.set_icon(h.icons.get(st.icon()).cloned())
-        {
-            tracing::warn!(error = %e, "failed to update Windows tray icon");
-        }
-        h.state = st;
-        let menu = build_menu(&h.labels, &st);
-        h.tray.set_menu(Some(Box::new(menu)));
     }
 }
 
@@ -769,6 +909,8 @@ pub fn activate(cx: &mut App) {
             window.activate_window();
         });
     }
+    #[cfg(windows)]
+    win::reapply_taskbar_badge(cx);
 }
 
 fn handle<H: DesktopHost>(cmd: Cmd, cx: &mut App) {
@@ -874,5 +1016,17 @@ mod tests {
         assert_eq!(cmd_for_id(ID_QUIT), Some(Cmd::Quit));
         assert_eq!(cmd_for_id(ID_SEP_VOICE), None);
         assert_eq!(cmd_for_id(999), None);
+    }
+
+    #[test]
+    fn taskbar_badge_png_renders_counts_and_dot() {
+        assert!(taskbar_badge_png(0, false).is_none());
+        let dot = taskbar_badge_png(0, true).expect("unread dot png");
+        let one = taskbar_badge_png(1, true).expect("count 1 png");
+        let ten = taskbar_badge_png(10, true).expect("count 9+ png");
+        assert!(dot.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_ne!(dot, one);
+        assert_ne!(one, ten);
+        assert_eq!(image::load_from_memory(&ten).unwrap().width(), 16);
     }
 }

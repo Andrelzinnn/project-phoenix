@@ -38,31 +38,102 @@ fn set_process_app_id() {
     }
 }
 
+pub const TOAST_GROUP: &str = "phoenix";
+
+pub fn toast_tag(tag: u64) -> String {
+    format!("{tag:016x}")
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn toast_xml(title: &str, body: &str, avatar: Option<(&std::path::Path, bool)>) -> String {
+    let mut xml = String::from("<toast><visual><binding template=\"ToastGeneric\">");
+    if let Some((path, round)) = avatar {
+        let src = path.to_string_lossy().replace('\\', "/");
+        let crop = if round { " hint-crop=\"circle\"" } else { " hint-crop=\"none\"" };
+        xml.push_str("<image id=\"1\" placement=\"appLogoOverride\" src=\"file:///");
+        xml.push_str(&xml_escape(&src));
+        xml.push('"');
+        xml.push_str(crop);
+        xml.push_str("/>");
+    }
+    xml.push_str("<text id=\"1\">");
+    xml.push_str(&xml_escape(title));
+    xml.push_str("</text><text id=\"2\">");
+    xml.push_str(&xml_escape(body));
+    xml.push_str("</text></binding></visual><audio silent=\"true\"/></toast>");
+    xml
+}
+
 static CLICKS: std::sync::OnceLock<futures::channel::mpsc::UnboundedSender<super::Target>> = std::sync::OnceLock::new();
+static ACTIVE_TAGS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u64>>> = std::sync::OnceLock::new();
+
+fn active_tags() -> &'static std::sync::Mutex<std::collections::HashSet<u64>> {
+    ACTIVE_TAGS.get_or_init(Default::default)
+}
 
 pub fn install_click_tx(tx: futures::channel::mpsc::UnboundedSender<super::Target>) {
     let _ = CLICKS.set(tx);
 }
 
 pub fn show(t: &super::Toast) {
-    use tauri_winrt_notification::{IconCrop, Toast};
+    use windows::{
+        Data::Xml::Dom::XmlDocument,
+        Foundation::TypedEventHandler,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+        core::{HSTRING, IInspectable},
+    };
     let avatar = t.icon.as_deref().and_then(avatar_file);
-    let target = t.target.clone();
-    let mut toast = Toast::new(APP_USER_MODEL_ID)
-        .title(&t.title)
-        .text1(&t.body)
-        .sound(None)
-        .on_activated(move |_| {
+    let xml = toast_xml(&t.title, &t.body, avatar.as_deref().map(|p| (p, t.round)));
+    let target = t.target;
+    let res = (|| -> windows::core::Result<()> {
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(&HSTRING::from(xml))?;
+        let toast = ToastNotification::CreateToastNotification(&doc)?;
+        toast.SetGroup(&HSTRING::from(TOAST_GROUP))?;
+        toast.SetTag(&HSTRING::from(toast_tag(t.tag)))?;
+        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
             if let Some(tx) = CLICKS.get() {
-                let _ = tx.unbounded_send(target.clone());
+                let _ = tx.unbounded_send(target);
             }
             Ok(())
-        });
-    if let Some(path) = &avatar {
-        toast = toast.icon(path, if t.round { IconCrop::Circular } else { IconCrop::Square }, "");
+        }))?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_USER_MODEL_ID))?.Show(&toast)
+    })();
+    match res {
+        Ok(()) => {
+            if let Ok(mut tags) = active_tags().lock() {
+                tags.insert(t.tag);
+            }
+        }
+        Err(e) => tracing::warn!(error = ?e, "could not show the toast"),
     }
-    if let Err(e) = toast.show() {
-        tracing::warn!(error = ?e, "could not show the toast");
+}
+
+pub fn clear(tag: u64) {
+    use windows::{UI::Notifications::ToastNotificationManager, core::HSTRING};
+    let removed = active_tags().lock().is_ok_and(|mut tags| tags.remove(&tag));
+    if !removed {
+        return;
+    }
+    let res = ToastNotificationManager::History().and_then(|h| {
+        h.RemoveGroupedTagWithId(&HSTRING::from(toast_tag(tag)), &HSTRING::from(TOAST_GROUP), &HSTRING::from(APP_USER_MODEL_ID))
+    });
+    if let Err(e) = res {
+        tracing::debug!(tag, error = ?e, "could not clear Windows toast");
     }
 }
 
@@ -186,5 +257,17 @@ mod tests {
         assert_eq!(a, avatar_cache_name("https://cdn.discordapp.com/avatars/1/a.png?size=128"));
         assert_ne!(a, avatar_cache_name("https://cdn.discordapp.com/avatars/2/b.png?size=128"));
         assert!(a.ends_with(".png") && a.len() == 20);
+    }
+
+    #[test]
+    fn toast_tag_and_xml_escape_and_embed_avatar() {
+        assert_eq!(toast_tag(0x1234_abcd), "000000001234abcd");
+        let xml = toast_xml("A & <B>", "Hi \"user\" > 'test'", Some((std::path::Path::new(r"C:\tmp\a&b.png"), true)));
+        assert!(xml.contains("<text id=\"1\">A &amp; &lt;B&gt;</text>"));
+        assert!(xml.contains("<text id=\"2\">Hi &quot;user&quot; &gt; &apos;test&apos;</text>"));
+        assert!(xml.contains("placement=\"appLogoOverride\" src=\"file:///C:/tmp/a&amp;b.png\" hint-crop=\"circle\""));
+        assert!(xml.contains("<audio silent=\"true\"/>"));
+        let sq = toast_xml("T", "B", Some((std::path::Path::new(r"C:\tmp\g.png"), false)));
+        assert!(sq.contains("hint-crop=\"none\""));
     }
 }

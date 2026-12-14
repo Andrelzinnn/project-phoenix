@@ -604,7 +604,9 @@ pub fn show(t: Toast) {
 pub fn clear(tag: u64) {
     #[cfg(target_os = "linux")]
     let _ = dbus::send(dbus::Cmd::Close(tag));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    windows::clear(tag);
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = tag;
 }
 

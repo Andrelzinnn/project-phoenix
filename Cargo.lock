@@ -7607,7 +7607,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "symphonia",
- "tauri-winrt-notification",
  "tokio",
  "tracing",
  "tray-icon",
