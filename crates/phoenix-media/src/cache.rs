@@ -14,6 +14,12 @@ use futures::{AsyncReadExt, FutureExt, channel::oneshot, future::BoxFuture};
 use gpui::http_client::{AsyncBody, HttpClient, Request, Response, Url, http::HeaderValue};
 
 pub const CAP_BYTES: u64 = 300 * 1024 * 1024;
+const NEGATIVE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+const NEGATIVE_CACHE_CAP: usize = 512;
+
+fn is_negative_cacheable(status: u16) -> bool {
+    matches!(status, 404 | 410 | 415)
+}
 
 pub fn default_dir() -> Option<PathBuf> {
     Some(phoenix_base::paths::cache_dir()?.join("media"))
@@ -116,6 +122,7 @@ impl CachedResponse {
 
 type InFlightResult = Result<CachedResponse, String>;
 type InFlightMap = Mutex<HashMap<String, Vec<oneshot::Sender<InFlightResult>>>>;
+type NegativeMap = Mutex<HashMap<String, (std::time::Instant, u16)>>;
 
 struct InFlightGuard {
     in_flight: Arc<InFlightMap>,
@@ -149,6 +156,7 @@ pub struct CachingHttpClient {
     inner: Arc<dyn HttpClient>,
     store: Option<Arc<Store>>,
     in_flight: Arc<InFlightMap>,
+    negative: Arc<NegativeMap>,
 }
 
 impl CachingHttpClient {
@@ -174,6 +182,7 @@ impl CachingHttpClient {
             inner,
             store,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
+            negative: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -195,12 +204,28 @@ impl HttpClient for CachingHttpClient {
         let t0 = std::time::Instant::now();
         let inner = self.inner.clone();
         let in_flight = self.in_flight.clone();
+        let negative = self.negative.clone();
         async move {
             let guard = loop {
                 if let Some(mut bytes) = store.read(&url) {
                     super::frame_delay::normalize(&mut bytes);
                     phoenix_base::perf::span("media_disk", t0);
                     return Ok(Response::builder().status(200).body(AsyncBody::from(bytes))?);
+                }
+                let neg_status = {
+                    let mut neg = negative.lock().unwrap_or_else(|e| e.into_inner());
+                    match neg.get(&url).copied() {
+                        Some((at, status)) if at.elapsed() < NEGATIVE_CACHE_TTL => Some(status),
+                        Some(_) => {
+                            neg.remove(&url);
+                            None
+                        }
+                        None => None,
+                    }
+                };
+                if let Some(status) = neg_status {
+                    phoenix_base::perf::span("media_neg_cache", t0);
+                    return Ok(Response::builder().status(status).body(AsyncBody::empty())?);
                 }
                 let rx = {
                     let mut map = in_flight.lock().unwrap_or_else(|e| e.into_inner());
@@ -258,6 +283,16 @@ impl HttpClient for CachingHttpClient {
 
             match fetch {
                 Ok(cached) => {
+                    if is_negative_cacheable(cached.status) {
+                        let mut neg = negative.lock().unwrap_or_else(|e| e.into_inner());
+                        if neg.len() >= NEGATIVE_CACHE_CAP {
+                            neg.retain(|_, (at, _)| at.elapsed() < NEGATIVE_CACHE_TTL);
+                            if neg.len() >= NEGATIVE_CACHE_CAP {
+                                neg.clear();
+                            }
+                        }
+                        neg.insert(url.clone(), (std::time::Instant::now(), cached.status));
+                    }
                     guard.finish(&Ok(cached.clone()));
                     cached.into_response()
                 }
@@ -417,6 +452,58 @@ mod tests {
         let mut out = Vec::new();
         futures::executor::block_on(resp.body_mut().read_to_end(&mut out)).unwrap();
         assert_eq!(out, b"recovered-gif");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn negative_caches_404_and_415_without_refetching() {
+        struct StatusClient {
+            calls: Mutex<HashMap<String, usize>>,
+        }
+
+        impl HttpClient for StatusClient {
+            fn user_agent(&self) -> Option<&HeaderValue> {
+                None
+            }
+
+            fn proxy(&self) -> Option<&Url> {
+                None
+            }
+
+            fn send(&self, req: Request<AsyncBody>) -> BoxFuture<'static, anyhow::Result<Response<AsyncBody>>> {
+                let uri = req.uri().to_string();
+                let mut calls = self.calls.lock().unwrap();
+                *calls.entry(uri.clone()).or_default() += 1;
+                let status = if uri.ends_with("/415.webp") {
+                    415
+                } else if uri.ends_with("/404.png") {
+                    404
+                } else {
+                    500
+                };
+                async move { Ok(Response::builder().status(status).body(AsyncBody::empty())?) }.boxed()
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("phoenix-media-neg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let inner = Arc::new(StatusClient { calls: Mutex::new(HashMap::new()) });
+        let client = CachingHttpClient::with_dir(inner.clone(), Some(dir.clone()), CAP_BYTES);
+        let get = |url: &str| Request::builder().method("GET").uri(url).body(AsyncBody::empty()).unwrap();
+
+        futures::executor::block_on(async {
+            assert_eq!(client.send(get("https://cdn.example/415.webp")).await.unwrap().status().as_u16(), 415);
+            assert_eq!(client.send(get("https://cdn.example/415.webp")).await.unwrap().status().as_u16(), 415);
+            assert_eq!(client.send(get("https://cdn.example/404.png")).await.unwrap().status().as_u16(), 404);
+            assert_eq!(client.send(get("https://cdn.example/404.png")).await.unwrap().status().as_u16(), 404);
+            assert_eq!(client.send(get("https://cdn.example/500.png")).await.unwrap().status().as_u16(), 500);
+            assert_eq!(client.send(get("https://cdn.example/500.png")).await.unwrap().status().as_u16(), 500);
+        });
+
+        let calls = inner.calls.lock().unwrap();
+        assert_eq!(calls.get("https://cdn.example/415.webp").copied(), Some(1));
+        assert_eq!(calls.get("https://cdn.example/404.png").copied(), Some(1));
+        assert_eq!(calls.get("https://cdn.example/500.png").copied(), Some(2));
         let _ = fs::remove_dir_all(&dir);
     }
 }

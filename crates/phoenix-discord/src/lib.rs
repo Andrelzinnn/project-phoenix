@@ -2036,7 +2036,11 @@ impl Backend for DiscordBackend {
             match s.rest.stream_preview(&stream_key).await {
                 Ok(p) => Ok(p.url),
                 Err(e) => {
-                    tracing::warn!(key = %stream_key, "stream preview fetch failed: {e}");
+                    if matches!(&e, ApiError::Api { body, .. } if body.code == 10049) {
+                        tracing::debug!(key = %stream_key, "stream preview unavailable (unknown stream): {e}");
+                    } else {
+                        tracing::warn!(key = %stream_key, "stream preview fetch failed: {e}");
+                    }
                     Err(api_err(e))
                 }
             }

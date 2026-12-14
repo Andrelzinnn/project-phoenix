@@ -264,7 +264,7 @@ pub const MAP: &[(&str, &[&str])] = &[
     ("settings/synced", &["RefreshIcon"]),
     ("settings/clock", &["ClockIcon"]),
     ("settings/globe", &["GlobeEarthIcon"]),
-    ("settings/unsynced", &["RefreshIcon"]),
+    ("settings/unsynced", &["CircleWarningIcon", "WarningIcon"]),
     ("server/badge", &["BadgeIcon"]),
     ("server/envelope", &["EnvelopeIcon"]),
     ("server/clipboard", &["ClipboardListIcon"]),

@@ -131,7 +131,14 @@ where
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let load = T::load(source, cx);
-        load.inspect_err(|e| log::error!("Failed to load asset: {:?}", e))
+        load.inspect_err(|e| {
+            let msg = format!("{e:?}");
+            if msg.contains("status: 404") || msg.contains("status: 410") || msg.contains("status: 415") {
+                log::debug!("Failed to load asset: {msg}");
+            } else {
+                log::error!("Failed to load asset: {msg}");
+            }
+        })
     }
 }
 
