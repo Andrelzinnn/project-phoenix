@@ -10,8 +10,8 @@ CDP on the Linux client (read only): `DiscordNative.features.supports("notificat
 so Linux uses the HTML5 `Notification` path (Electron → libnotify) and keeps **one** notification
 per channel (`tu = supports("notifications") ? 20 : 1`).
 
-Code: `crates/phoenix-app/src/notifications.rs` (rules, gateway hooks, click routing),
-`notifications/content.rs` (title / body), `notifications/dbus.rs` (Linux backend).
+Code: `crates/phoenix-desktop/src/notify/mod.rs` (rules, gateway hooks, click routing),
+`notify/content.rs` (title / body), `notify/dbus.rs` (Linux backend), `notify/windows.rs` (Windows backend).
 
 ## Rules
 
@@ -74,8 +74,11 @@ replaces the previous one (`replaces_id`), the channel's notification is closed 
 `CloseNotification` when it is read. A click (`ActionInvoked "default"`) takes the
 `ActivationToken` sent just before (xdg-activation, same path as the tray, `tray::activation`),
 raises the window and opens the channel (`open_channel_chat`; voice channels open their chat,
-like `updateChatOpen`). Windows and macOS use notify-rust (title, body, app icon), with no click
-routing ❌.
+like `updateChatOpen`). On Windows, `notify/windows.rs` uses `tauri-winrt-notification` with a
+registered `AppUserModelID`, Start menu shortcut, avatar image (bounded cache pruning), and
+`.on_activated` click routing into `open_target` (`tray::activate` + `open_notification`, pending
+live test; `clear(tag)` stays Linux-only 🟡). macOS and other targets use `notify-rust` (title,
+body, app icon) with no click routing ❌.
 
 ## Real test
 

@@ -180,7 +180,7 @@ Endpoints the official client calls, listed from the route stubs of DiscordBotCl
 - [ ] `/users/@me/collectibles-marketing`
 - [ ] `/users/@me/collectibles-purchases`
 - [ ] `/users/@me/connections`
-- [ ] `/users/@me/consent`
+- [x] `/users/@me/consent` (cached + in-flight coalesced)
 - [ ] `/users/@me/custom-themes`
 - [ ] `/users/@me/email-settings`
 - [ ] `/users/@me/emojis`

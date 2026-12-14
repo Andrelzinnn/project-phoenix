@@ -25,7 +25,7 @@ CSS: ~/discord-phoenix-ref/current-client/css/300559.*.css. Dump: vanilla-guild-
 | Windows buttons | Electron `frame: false` on win32, `winButton_` | min / max-restore / close | native caption actions | `cfg!(windows)`: buttons always drawn, each one is a `WindowControlArea` (`HTMINBUTTON` / `HTMAXBUTTON` / `HTCLOSE`), so gpui-pre-windows minimizes, toggles maximize and restore, and posts `WM_CLOSE` (tray rule in `on_window_should_close`); free bar = `WindowControlArea::Drag` (`HTCAPTION`). `Window::zoom_window` only maximizes on Windows, so it is not used there | ✅ code / ⚠ not run on Windows here (#14) |
 
 State coverage: default, hover, active (min/max), close hover. No focus/tooltip on window buttons in the client.
-| close button | client "Minimize to tray" (default on) | behaviour | hide to tray | title_bar win-close → minimize when tray is up; tray.rs SNI Open/Quit | ⚠ minimised, not hidden: see "Hide to tray on Wayland" below |
+| close button | client "Minimize to tray" (default on) | behaviour | hide to tray | `attach_close_handler`: on Wayland and Windows (`QuitMode::Explicit`), closes the main window cleanly and reopens via `ensure_main_window`; on X11, minimises when tray is up | ✅ Wayland tested (`1fdde4f`); Windows coded (`e0fda9e`), pending live test |
 
 ## System tray (`tray.rs`)
 
@@ -34,8 +34,8 @@ web client's `SystemTrayManager` (strings `CK()`, states `C$()`).
 
 | Item | Client | Phoenix | Status |
 |---|---|---|---|
-| Protocol | Electron `Tray` on Linux = StatusNotifierItem + dbusmenu | zbus SNI (`org.kde.StatusNotifierItem-<pid>-1`) + `com.canonical.dbusmenu` | ✅ |
-| Left click | `click` → `onTrayClicked` (show the window) | Plasma's system tray (`org.kde.plasma.systemtray`, `libKF6StatusNotifierItem`) calls `ProvideXdgActivationToken(token)` right before `Activate`; `tray::activation` keeps the token (single use, 10 s) and sends `xdg_activation_v1.activate(token, wl_surface)` for the window on GPUI's own `wl_display` (guest `wayland-client` backend from the raw window handle), so KWin raises and unminimises the window; without a token (X11, menu item "Open", other trays) it falls back to `Window::activate_window` | ✅ code + unit test; ⚠ not clicked live (a test instance would put a second window and tray icon on the user's screen) |
+| Protocol | Electron `Tray` on Linux = StatusNotifierItem + dbusmenu; Windows = `Shell_NotifyIcon` | Linux: zbus SNI (`org.kde.StatusNotifierItem-<pid>-1`) + `com.canonical.dbusmenu`; Windows: `tray-icon` 0.26 (`muda` 0.21) (`mod win` in `tray.rs`) | ✅ Linux / 🟡 Windows coded (`e0fda9e`) |
+| Left click | `click` → `onTrayClicked` (show the window) | Linux: `tray::activation` uses `ProvideXdgActivationToken` / `xdg_activation_v1` and `vendor/gpui-pre-linux` implements `LinuxPlatform::activate` (Wayland `xdg_activation_v1` / X11 `_NET_ACTIVE_WINDOW`) + startup `params.focus` guard; if closed on Wayland/Windows, `tray::set_reopen` calls `ensure_main_window`. Windows: left/double-click on `TrayIconEvent` sends `Cmd::Open` -> `tray::activate` | ✅ Linux / 🟡 Windows coded |
 | Tooltip | `setToolTip(appName)` | `ToolTip` = "Discord Phoenix" | ✅ |
 | Menu | `[Open {app}]`, then, connected only, `Rendre muet` / `Mettre en sourdine` (checkboxes) and `Ouvrir les paramètres vocaux et vidéo`, then `Rechercher les mises à jour…` / `Remerciements`, then `Quitter {app}`; a separator before each non-empty group | same order and labels (fr/en from the client's strings), checkmarks follow the panel mute/deafen, Voice settings opens Settings > Voix & vidéo, Remerciements opens `discord.com/acknowledgements` | ✅ / ➖ no "Check for updates" (Phoenix has no updater) |
 | Icons | `tray`, `tray-unread`, `tray-connected`, `tray-speaking`, `tray-muted`, `tray-deafened` from `app/images/systemtray/linux`; priority connected → deafened > muted > speaking > connected, else unread, else default | the same PNGs loaded at runtime from the local Discord install (never committed), padded app icon (24 px) as fallback. `IconPixmap` carries one 24 px image per state, `linux/<name>.png`, exactly what Electron sends (checked live 27/11 with `busctl get-property` on Discord's `org.freedesktop.StatusNotifierItem-<pid>-1`: `a(iiay)` with a single 24×24 entry, no `IconName`). The earlier multi-size list (win32 16 + `@1.25x…@5x`) made Plasma 6 pick the 22 px `@1.4x` image and shrink it into its 16 px slot (test SNI items on the user's panel, 27/11: the 11-size list renders pixel for pixel like a 22-only item, with faint eyes, while a 24-only item renders like Discord), so the blur came from that non-integer downscale (`tray::tray_file`, `client_pixmaps`); state polled every 500 ms, `NewIcon` / `LayoutUpdated` signals | ✅ unread = `!disableUnreadBadge && (hasAnyUnread || totalMentions > 0 || pending requests > 0)`. Server state (web `C$`/`CY`, core.asar `getTrayStates`): deafened = `selfDeaf \|\| serverDeaf`, muted = `selfMute \|\| serverMute \|\| suppress`; the menu's mute row becomes « Interdit » (`FJSZVM`) when suppressed or « Serveur muet » (`uLddbQ`) when server muted, the deafen row « Mis en sourdine sur le serveur » (`btxSdB`), both checked and disabled (`TrayState::server_mute/suppress/server_deaf`, `mute_item`, `deafen_item`, test `server_mute_and_suppress_drive_the_icon_and_lock_the_rows`) |
@@ -43,21 +43,20 @@ web client's `SystemTrayManager` (strings `CK()`, states `C$()`).
 
 Tests run on a separate process only: the user's Phoenix and windows are never closed or minimised.
 
-## Hide to tray on Wayland
+## Hide to tray on Wayland and Windows
 
-The client hides its window (`BrowserWindow.hide()`) when "Minimize to tray" is on. Phoenix minimises
-instead, on purpose:
+The client hides its window (`BrowserWindow.hide()`) when "Minimize to tray" is on. On X11,
+Phoenix still minimises the window; on **Wayland** and **Windows** (`is_wayland() || cfg!(windows)`),
+where compositors ignore `xdg_toplevel::set_minimized` or minimising keeps the window on the taskbar,
+`attach_close_handler` closes the window cleanly instead while keeping the tray loop alive:
 
-* an `xdg_toplevel` can only disappear by being unmapped (null buffer + commit), and mapping it again
-  needs a fresh initial commit / configure cycle;
-* GPUI 0.3.12 has no hide / show for a window (`PlatformWindow` has `minimize`, `activate` and
-  `remove`): an unmap done behind its back would be undone by the next frame, or break the configure
-  handshake;
-* closing the window and opening a new one on Open would rebuild the root view's window state
-  (focus handles, text inputs, IME, scroll positions, subscriptions) and needs GPUI work first.
-
-So the close button minimises when the tray is up (KWin keeps the task bar entry), and the tray Open
-action raises it with the token above. Revisit if GPUI gains `hide`/`show` for Wayland windows.
+* `view.update(cx, |app, cx| app.prepare_window_hide(cx))` preserves state, clears
+  `MainWindowHolder.window = None`, sets `cx.set_quit_mode(gpui::QuitMode::Explicit)`, and returns
+  `true` so the OS/compositor destroys the surface without terminating the process;
+* clicking the tray icon (or opening a `discord://` deeplink / notification) invokes `tray::activate` ->
+  `tray::set_reopen` -> `ensure_main_window(cx)` to recreate and focus the main window;
+* `vendor/gpui-pre-linux` implements `LinuxPlatform::activate` (`xdg_activation_v1` on Wayland,
+  `_NET_ACTIVE_WINDOW` on X11) plus a startup `params.focus` guard so re-activation focuses cleanly.
 
 ## Floating PiP, Call Popout & Compact Window Mode
 

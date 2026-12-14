@@ -1008,3 +1008,12 @@ Rev: `e3a3b9087` (`gpui-perf-scroll-2` branch of origin), on top of `21ce35663`.
 - **Tests.** `rasterizes_a_blur_only_svg_at_low_resolution` and `keeps_full_resolution_when_sharp_shapes_sit_next_to_a_blur` in `svg_renderer.rs`.
 - **Other SVGs checked.** Of the 85 remote SVGs the crates reference, four have blurs: the Nitro backdrop (fixed here), the Themes perk art (σ 0.36 and 3.3 on small shadows next to sharp art), the login artwork (σ 1.5 and 3 inside detailed art) and the community intro house (σ 8 next to sharp art). The last three keep their full resolution: their blurs sit next to sharp content and are small.
 Rev: `5ca1e8fb8` (`gpui-svg-blur` branch of origin), on top of `e3a3b9087`.
+
+## 33. Fork `daily` patches (2026-12-13 – 2026-12-14)
+
+Local `[patch.crates-io]` path overrides in root `Cargo.toml` on top of `5ca1e8fb`:
+
+- **Animation decode budget & concurrency (`vendor/gpui-pre/src/platform.rs`):** lowered `ANIMATION_BYTE_BUDGET` from 96 MiB to 16 MiB and bounded concurrent animation decodes to 4 so opening GIF/sticker pickers avoids >1 GiB transient RSS spikes while keeping smooth playback.
+- **Expected asset HTTP status noise (`vendor/gpui-pre/src/asset_cache.rs`):** downgraded expected 404/410/415 `BadStatus` logs from `error` to `debug`.
+- **SVG rasterization sizing (`vendor/gpui-pre/src/svg_renderer.rs`, `vendor/gpui-pre/src/window.rs`):** fitted `SvgSize::Size` along both dimensions, rounded pixmap dimensions cleanly, kept exact aspect ratio in `paint_svg`, and ignored stale missing-window errors on early/late appearance callbacks.
+- **Linux window activation (`vendor/gpui-pre-linux/src/linux/*`):** implemented `LinuxPlatform::activate` (Wayland `xdg_activation_v1` / X11 `_NET_ACTIVE_WINDOW`) and added a `params.focus` guard on startup activation tokens.
