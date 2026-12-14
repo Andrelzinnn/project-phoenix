@@ -27,6 +27,7 @@ impl FrameHost for PhoenixApp {
     fn frame_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         ui::a11y::sync(window);
         crate::ui::modals::add_account::sync(self, window, cx);
+        crate::media::lru::sweep_if_due(window, cx);
     }
 
     fn frame_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {

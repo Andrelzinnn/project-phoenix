@@ -25,7 +25,7 @@ const GAP: f32 = 12.;
 const COL_GAP: f32 = 11.;
 const PAD: f32 = 12.;
 const TILE_H: f32 = 110.;
-const OVERSCAN: f32 = 240.;
+const OVERSCAN: f32 = 120.;
 const DEFAULT_VIEWPORT_H: f32 = 520.;
 
 fn visible_range(scroll_top: f32, viewport_h: f32) -> (f32, f32) {

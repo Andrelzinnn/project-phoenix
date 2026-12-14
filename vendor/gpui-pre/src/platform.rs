@@ -3471,7 +3471,37 @@ pub(crate) fn decode_static_image_from_decoder(
     Ok(SmallVec::from_elem(Frame::new(data), 1))
 }
 
-const ANIMATION_BYTE_BUDGET: usize = 16 << 20;
+const ANIMATION_BYTE_BUDGET: usize = 8 << 20;
+const MAX_CONCURRENT_ANIMATION_DECODES: usize = 2;
+
+fn animation_decode_gate() -> &'static (std::sync::Mutex<usize>, std::sync::Condvar) {
+    static GATE: std::sync::OnceLock<(std::sync::Mutex<usize>, std::sync::Condvar)> =
+        std::sync::OnceLock::new();
+    GATE.get_or_init(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()))
+}
+
+struct AnimationDecodePermit;
+
+impl AnimationDecodePermit {
+    fn acquire() -> Self {
+        let (lock, cvar) = animation_decode_gate();
+        let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while *active >= MAX_CONCURRENT_ANIMATION_DECODES {
+            active = cvar.wait(active).unwrap_or_else(|e| e.into_inner());
+        }
+        *active += 1;
+        Self
+    }
+}
+
+impl Drop for AnimationDecodePermit {
+    fn drop(&mut self) {
+        let (lock, cvar) = animation_decode_gate();
+        let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        cvar.notify_one();
+    }
+}
 
 fn frame_ms(frame: &Frame) -> f64 {
     let (numer, denom) = frame.delay().numer_denom_ms();
@@ -3493,6 +3523,7 @@ fn decode_animated_frames<'a>(
     decoder: impl image::AnimationDecoder<'a>,
     format_name: &str,
 ) -> Result<SmallVec<[Frame; 1]>> {
+    let _permit = AnimationDecodePermit::acquire();
     let mut frames: SmallVec<[Frame; 1]> = SmallVec::new();
     let mut stride = 1usize;
     let mut seen = 0usize;

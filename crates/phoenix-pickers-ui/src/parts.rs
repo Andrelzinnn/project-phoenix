@@ -73,7 +73,7 @@ pub fn matches(s: &StickerData, q: &str) -> bool {
 
 pub fn sticker_graphic(s: &StickerData, size: f32) -> AnyElement {
     match sticker_url(s.id.0, s.format) {
-        Some(u) => img(u).size(px(size)).flex_none().object_fit(gpui::ObjectFit::Contain).into_any_element(),
+        Some(u) => phoenix_media::lru::cached(img(u)).size(px(size)).flex_none().object_fit(gpui::ObjectFit::Contain).into_any_element(),
         None => {
             let name = s.name.clone();
             phoenix_media::lottie::image(phoenix_media::lottie::url(s.id.0), (size * 2.) as u32, true)

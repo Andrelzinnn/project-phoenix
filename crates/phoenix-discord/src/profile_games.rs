@@ -9,7 +9,7 @@ use phoenix_backend::types::profile_games::GameWidget;
 impl DiscordBackend {
     pub(super) fn game_widgets_impl(&self, user: Id) -> BoxFuture<Vec<GameWidget>> {
         self.with_session(move |_, s| async move {
-            let prof = s.rest.request_json(Method::GET, &format!("/users/{}/profile", user.0), None).await.map_err(api_err)?;
+            let prof = s.rest.get_user_profile_json(crate::convert::sf(user), None, false).await.map_err(api_err)?;
             let widgets = prof.get("widgets").and_then(Value::as_array).cloned().unwrap_or_default();
             let lists = phoenix_backend::types::profile_games::widget_ids(&widgets);
             let mut all: Vec<u64> = Vec::new();
@@ -73,14 +73,14 @@ pub fn shape_of(v: &Value) -> String {
 impl DiscordBackend {
     pub(super) fn wishlist_acked_impl(&self, user: Id) -> BoxFuture<Option<i64>> {
         self.with_session(move |_, s| async move {
-            let prof = s.rest.request_json(Method::GET, &format!("/users/{}/profile", user.0), None).await.map_err(api_err)?;
+            let prof = s.rest.get_user_profile_json(crate::convert::sf(user), None, false).await.map_err(api_err)?;
             Ok(phoenix_backend::types::wishlist::acked_at(&prof))
         })
     }
 
     pub(super) fn wishlist_impl(&self, user: Id) -> BoxFuture<Vec<phoenix_backend::types::wishlist::WishItem>> {
         self.with_session(move |_, s| async move {
-            let prof = s.rest.request_json(Method::GET, &format!("/users/{}/profile", user.0), None).await.map_err(api_err)?;
+            let prof = s.rest.get_user_profile_json(crate::convert::sf(user), None, false).await.map_err(api_err)?;
             let Some(id) = phoenix_backend::types::wishlist::first_id(&prof) else { return Ok(Vec::new()) };
             let v = s.rest.request_json(Method::GET, &format!("/wishlists/{id}?source=user_profile"), None).await.map_err(api_err)?;
             if std::env::var_os("PHX_DEBUG_WISHLIST").is_some() {

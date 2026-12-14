@@ -46,6 +46,7 @@ impl DiscordBackend {
             if !prof.is_empty() {
                 s.rest.request_json(Method::PATCH, "/users/@me/profile", Some(Value::Object(prof))).await.map_err(api_err)?;
             }
+            s.rest.invalidate_user_profile(None);
             Ok(())
         })
     }

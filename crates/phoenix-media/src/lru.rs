@@ -13,16 +13,16 @@ use gpui::{
     ParentElement, Pixels, RenderImage, Resource, SharedString, Styled, WeakEntity, Window, hash,
 };
 
-pub const BUDGET_BYTES: u64 = 80 * 1024 * 1024;
-pub const RECENT_EXTRA_BYTES: u64 = 120 * 1024 * 1024;
-const HOT_IDLE_BYTES: u64 = 32 * 1024 * 1024;
-const COLD_MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+pub const BUDGET_BYTES: u64 = 48 * 1024 * 1024;
+pub const RECENT_EXTRA_BYTES: u64 = 48 * 1024 * 1024;
+const HOT_IDLE_BYTES: u64 = 16 * 1024 * 1024;
+const COLD_MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const COLD_LEVEL: i32 = 1;
-const RECENT_CONTEXTS: usize = 14;
+const RECENT_CONTEXTS: usize = 6;
 const KEEP_FRAMES: u64 = 2;
-const KEEP_FOR: Duration = Duration::from_secs(5);
+const KEEP_FOR: Duration = Duration::from_secs(3);
 const MAX_FAILED_ITEMS: usize = 512;
-const SWEEP_EVERY: u64 = 64;
+const SWEEP_EVERY: u64 = 32;
 
 static FRAME: AtomicU64 = AtomicU64::new(1);
 
@@ -272,6 +272,7 @@ pub struct LruImageCache {
     budget: u64,
     recent_extra: u64,
     hot_idle: u64,
+    last_sweep: Instant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -312,7 +313,7 @@ impl LruImageCache {
         let budget = env_mb("PHX_IMAGE_BUDGET_MB", budget);
         let recent_extra = env_mb("PHX_IMAGE_RECENT_MB", RECENT_EXTRA_BYTES);
         let hot_idle = env_mb("PHX_IMAGE_HOT_MB", HOT_IDLE_BYTES);
-        let e = cx.new(|cx| Self { this: cx.weak_entity(), items: HashMap::new(), retired: Vec::new(), loads: 0, budget, recent_extra, hot_idle });
+        let e = cx.new(|cx| Self { this: cx.weak_entity(), items: HashMap::new(), retired: Vec::new(), loads: 0, budget, recent_extra, hot_idle, last_sweep: Instant::now() });
         cx.observe_release(&e, |c, cx| {
             READY.with_borrow_mut(HashSet::clear);
             for (_, mut e) in c.items.drain() {
@@ -350,6 +351,7 @@ impl LruImageCache {
     }
 
     fn evict(&mut self, protected: u64, window: &mut Window, cx: &mut App) {
+        self.last_sweep = Instant::now();
         let mut entries: Vec<Candidate> = Vec::with_capacity(self.items.len());
         let fresh = frame().saturating_sub(KEEP_FRAMES);
         self.retired.retain(|(img, at)| {
@@ -575,6 +577,28 @@ pub fn cached(image: gpui::Img) -> gpui::Img {
         Some(cache) => image.image_cache(&cache),
         None => image,
     }
+}
+
+pub fn sweep(window: &mut Window, cx: &mut App) {
+    if let Some(cache) = chat() {
+        cache.update(cx, |c, cx| c.evict(0, window, cx));
+    }
+}
+
+pub fn sweep_if_due(window: &mut Window, cx: &mut App) {
+    let Some(cache) = chat() else { return };
+    if cache.read(cx).last_sweep.elapsed() >= KEEP_FOR {
+        cache.update(cx, |c, cx| c.evict(0, window, cx));
+    }
+}
+
+pub fn schedule_sweep(window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(KEEP_FOR + Duration::from_millis(250)).await;
+        let _ = cx.update_window(handle, |_, window, cx| sweep(window, cx));
+    })
+    .detach();
 }
 
 pub fn scope(child: impl IntoElement) -> AnyElement {

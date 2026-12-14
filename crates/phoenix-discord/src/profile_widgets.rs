@@ -10,7 +10,7 @@ impl DiscordBackend {
     pub(super) fn profile_widgets_impl(&self, user: Id) -> BoxFuture<Vec<AppWidget>> {
         self.with_session(move |_, s| async move {
             let uid = user.0;
-            let prof = s.rest.request_json(Method::GET, &format!("/users/{uid}/profile"), None).await.map_err(api_err)?;
+            let prof = s.rest.get_user_profile_json(crate::convert::sf(user), None, false).await.map_err(api_err)?;
             let widgets = prof.get("widgets").and_then(Value::as_array).cloned().unwrap_or_default();
             let apps = phoenix_backend::types::profile_widgets::app_ids(&widgets);
             if apps.is_empty() {

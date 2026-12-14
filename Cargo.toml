@@ -44,7 +44,7 @@ opt-level = 2
 debug = false
 
 # Local `daily` fork patches over upstream rev 5ca1e8fb:
-# - vendor/gpui-pre/src/platform.rs: ANIMATION_BYTE_BUDGET 96 MiB -> 16 MiB
+# - vendor/gpui-pre/src/platform.rs: ANIMATION_BYTE_BUDGET 96 MiB -> 8 MiB + max 2 concurrent animation decodes
 # - vendor/gpui-pre/src/window.rs: ignore missing-window error on early/late appearance callbacks
 # - vendor/gpui-pre-linux/src/linux/*: LinuxPlatform::activate (Wayland/X11) + params.focus guard on startup token
 # Before opening upstream PRs for app crates only, restore `[patch.crates-io]` to upstream git rev.

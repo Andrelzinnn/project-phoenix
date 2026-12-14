@@ -1,6 +1,70 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+pub(crate) type ProfileKey = (u64, Option<u64>, bool);
+const PROFILE_TTL: Duration = Duration::from_secs(90);
+const MAX_PROFILE_CACHE: usize = 128;
+
+#[derive(Default)]
+pub(crate) struct ProfileCache {
+    entries: HashMap<ProfileKey, (Instant, Value)>,
+    in_flight: HashMap<ProfileKey, Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl ProfileCache {
+    fn get_fresh(&self, key: ProfileKey, now: Instant) -> Option<Value> {
+        if let Some((at, val)) = self.entries.get(&key)
+            && now.saturating_duration_since(*at) < PROFILE_TTL
+        {
+            return Some(val.clone());
+        }
+        // Raw `/users/{id}/profile` (guild=None, popout=false) can reuse any fresh full popout profile
+        // for the same user, since it already includes `widgets`, `user_profile`, and wishlist fields.
+        if key.1.is_none() && !key.2 {
+            if let Some((at, val)) = self.entries.get(&(key.0, None, true))
+                && now.saturating_duration_since(*at) < PROFILE_TTL
+            {
+                return Some(val.clone());
+            }
+            if let Some((_, (_, val))) = self
+                .entries
+                .iter()
+                .find(|(k, (at, _))| k.0 == key.0 && now.saturating_duration_since(*at) < PROFILE_TTL)
+            {
+                return Some(val.clone());
+            }
+        }
+        None
+    }
+
+    fn gate(&mut self, key: ProfileKey) -> Arc<tokio::sync::Mutex<()>> {
+        self.in_flight.entry(key).or_default().clone()
+    }
+
+    fn insert(&mut self, key: ProfileKey, val: Value, now: Instant) {
+        self.entries.retain(|_, (at, _)| now.saturating_duration_since(*at) < PROFILE_TTL);
+        while self.entries.len() >= MAX_PROFILE_CACHE {
+            let Some(oldest) = self.entries.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| *k) else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(key, (now, val));
+        self.in_flight.retain(|_, g| Arc::strong_count(g) > 1);
+    }
+
+    fn invalidate(&mut self, user: Option<UserId>) {
+        match user {
+            Some(u) => self.entries.retain(|k, _| k.0 != u.0),
+            None => self.entries.clear(),
+        }
+    }
+}
 
 use super::{Body, RestClient};
 use crate::error::Result;
@@ -131,8 +195,36 @@ struct Note {
 }
 
 impl RestClient {
+    pub async fn get_user_profile_json(&self, user: UserId, guild: Option<GuildId>, popout: bool) -> Result<Value> {
+        let key: ProfileKey = (user.0, guild.map(|g| g.0), popout);
+        let gate = {
+            let mut cache = self.inner.profiles.lock();
+            if let Some(val) = cache.get_fresh(key, Instant::now()) {
+                return Ok(val);
+            }
+            cache.gate(key)
+        };
+        let _guard = gate.lock().await;
+        if let Some(val) = self.inner.profiles.lock().get_fresh(key, Instant::now()) {
+            return Ok(val);
+        }
+        let path = if popout {
+            profile_path(user, guild)
+        } else {
+            format!("/users/{user}/profile")
+        };
+        let value: Value = self.call(Method::GET, &path, Body::None).await?;
+        self.inner.profiles.lock().insert(key, value.clone(), Instant::now());
+        Ok(value)
+    }
+
     pub async fn get_user_profile(&self, user: UserId, guild: Option<GuildId>) -> Result<UserProfile> {
-        self.call(Method::GET, &profile_path(user, guild), Body::None).await
+        let value = self.get_user_profile_json(user, guild, true).await?;
+        serde_json::from_value(value).map_err(|e| crate::error::Error::Protocol(format!("user profile decode: {e}")))
+    }
+
+    pub fn invalidate_user_profile(&self, user: Option<UserId>) {
+        self.inner.profiles.lock().invalidate(user);
     }
 
     pub async fn get_mutual_friends(&self, user: UserId) -> Result<Vec<User>> {
@@ -208,5 +300,90 @@ mod tests {
         assert_eq!(p.guild_member.as_ref().unwrap().roles, vec![Snowflake(5), Snowflake(6)]);
         assert_eq!(p.mutual_guilds[0].id, Snowflake(3));
         assert!(p.badges.is_empty());
+    }
+
+    #[test]
+    fn profile_cache_ttl_cross_reuse_eviction_and_invalidation() {
+        let mut cache = ProfileCache::default();
+        let t0 = Instant::now();
+        let val_a = json!({"user": {"id": "1", "username": "a"}});
+        let val_g = json!({"user": {"id": "2", "username": "b"}});
+
+        cache.insert((1, None, true), val_a.clone(), t0);
+        // Raw non-popout lookup reuses full popout entry within TTL.
+        assert_eq!(cache.get_fresh((1, None, false), t0 + Duration::from_secs(10)), Some(val_a.clone()));
+        // Expired after PROFILE_TTL.
+        assert_eq!(cache.get_fresh((1, None, true), t0 + PROFILE_TTL), None);
+
+        cache.insert((2, Some(99), true), val_g.clone(), t0);
+        assert_eq!(cache.get_fresh((2, None, false), t0 + Duration::from_secs(5)), Some(val_g));
+
+        // Invalidating one user removes all their keys without touching others.
+        cache.invalidate(Some(Snowflake(1)));
+        assert_eq!(cache.get_fresh((1, None, true), t0), None);
+        assert!(cache.get_fresh((2, Some(99), true), t0).is_some());
+
+        // Enforce MAX_PROFILE_CACHE cap.
+        for i in 10..(10 + MAX_PROFILE_CACHE as u64 + 10) {
+            cache.insert((i, None, false), json!({"user": {"id": i.to_string(), "username": "u"}}), t0 + Duration::from_millis(i));
+        }
+        assert_eq!(cache.entries.len(), MAX_PROFILE_CACHE);
+    }
+
+    #[tokio::test]
+    async fn get_user_profile_coalesces_concurrent_requests_and_invalidates() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            let body_v1 = r#"{"user":{"id":"7","username":"a","global_name":"A","bio":"v1"},"widgets":[{"id":"w1"}]}"#;
+            let body_v2 = r#"{"user":{"id":"7","username":"a","global_name":"A","bio":"v2"},"widgets":[{"id":"w2"}]}"#;
+            for body in [body_v1, body_v2] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                loop {
+                    let mut tmp = [0u8; 1024];
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                requests.push(String::from_utf8(buf).unwrap());
+                let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            requests
+        });
+
+        let rest = RestClient::with_base(Some("t".into()), crate::ClientProperties::linux_desktop(), format!("http://{addr}"));
+        let (a, b, c, d) = tokio::join!(
+            rest.get_user_profile(Snowflake(7), None),
+            rest.get_user_profile(Snowflake(7), None),
+            rest.get_user_profile_json(Snowflake(7), None, true),
+            rest.get_user_profile_json(Snowflake(7), None, true),
+        );
+        assert_eq!(a.unwrap().user.bio.as_deref(), Some("v1"));
+        assert_eq!(b.unwrap().user.bio.as_deref(), Some("v1"));
+        assert_eq!(c.unwrap()["user"]["bio"], "v1");
+        assert_eq!(d.unwrap()["user"]["bio"], "v1");
+
+        // Follow-up raw profile call reuses cached popout entry without hitting the server.
+        let raw = rest.get_user_profile_json(Snowflake(7), None, false).await.unwrap();
+        assert_eq!(raw["widgets"][0]["id"], "w1");
+
+        rest.invalidate_user_profile(Some(Snowflake(7)));
+        let updated = rest.get_user_profile(Snowflake(7), None).await.unwrap();
+        assert_eq!(updated.user.bio.as_deref(), Some("v2"));
+
+        let reqs = server.await.unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0].starts_with("GET /users/7/profile?type=popout"));
+        assert!(reqs[1].starts_with("GET /users/7/profile?type=popout"));
     }
 }

@@ -17,7 +17,7 @@ const COL_GAP: f32 = 13.;
 const ROW_GAP: f32 = 12.;
 const HEADER_H: f32 = 32.;
 const SECTION_PB: f32 = 12.;
-const OVERSCAN: f32 = 240.;
+const OVERSCAN: f32 = 120.;
 const DEFAULT_VIEWPORT_H: f32 = 440.;
 
 fn visible_range(scroll_top: f32, viewport_h: f32) -> (f32, f32) {
@@ -170,7 +170,7 @@ pub fn render_body<H: PickerHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
             Some(clock(16.).text_color(tk(idx::TEXT_DEFAULT)).into_any_element())
         } else {
             gicon.as_ref().and_then(|(i, _)| match i {
-                ImageRef::Url(u) => Some(img(u.clone()).size(px(16.)).rounded(px(4.)).flex_none().into_any_element()),
+                ImageRef::Url(u) => Some(phoenix_media::lru::cached(img(u.clone())).size(px(16.)).rounded(px(4.)).flex_none().into_any_element()),
                 _ => None,
             })
         };
