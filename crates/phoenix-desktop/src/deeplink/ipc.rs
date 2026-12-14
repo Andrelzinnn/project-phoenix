@@ -33,6 +33,7 @@ pub fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
+#[cfg(unix)]
 fn read_message(stream: impl std::io::Read) -> Option<Message> {
     let mut line = String::new();
     BufReader::new(std::io::Read::take(stream, MAX_LINE)).read_line(&mut line).ok()?;

@@ -50,6 +50,7 @@ pub fn observe(baseline: Option<&str>, current: Option<&str>, exe: &Path) -> Opt
     Some(UpdateStatus::ReadyToRestart { release: release_for(current), path: exe.to_path_buf() })
 }
 
+#[cfg(target_os = "linux")]
 fn refresh(dir: &Path, exe: &Path) -> bool {
     let baseline = BASELINE.get().cloned().flatten();
     let next = observe(baseline.as_deref(), read_rev(dir).as_deref(), exe);
