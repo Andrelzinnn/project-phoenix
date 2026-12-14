@@ -1,15 +1,16 @@
 use std::{
+    collections::HashMap,
     fs,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::SystemTime,
 };
 
-use futures::{AsyncReadExt, FutureExt, future::BoxFuture};
+use futures::{AsyncReadExt, FutureExt, channel::oneshot, future::BoxFuture};
 use gpui::http_client::{AsyncBody, HttpClient, Request, Response, Url, http::HeaderValue};
 
 pub const CAP_BYTES: u64 = 300 * 1024 * 1024;
@@ -46,11 +47,13 @@ impl Store {
     }
 
     fn write(&self, url: &str, bytes: &[u8]) {
+        static PART_SEQ: AtomicU64 = AtomicU64::new(0);
         if bytes.is_empty() || bytes.len() as u64 > self.cap / 4 {
             return;
         }
         let p = self.path(url);
-        let tmp = p.with_extension("part");
+        let seq = PART_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = p.with_extension(format!("part.{}.{seq}", std::process::id()));
         if fs::write(&tmp, bytes).is_ok() && fs::rename(&tmp, &p).is_ok() {
             let used = self.used.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64;
             if used > self.cap {
@@ -94,9 +97,58 @@ fn evict_dir(dir: &Path, target: u64) -> u64 {
     total
 }
 
+#[derive(Clone)]
+struct CachedResponse {
+    status: u16,
+    headers: Vec<(String, Vec<u8>)>,
+    body: Arc<[u8]>,
+}
+
+impl CachedResponse {
+    fn into_response(self) -> anyhow::Result<Response<AsyncBody>> {
+        let mut b = Response::builder().status(self.status);
+        for (k, v) in self.headers {
+            b = b.header(k, v);
+        }
+        Ok(b.body(AsyncBody::from(self.body.to_vec()))?)
+    }
+}
+
+type InFlightResult = Result<CachedResponse, String>;
+type InFlightMap = Mutex<HashMap<String, Vec<oneshot::Sender<InFlightResult>>>>;
+
+struct InFlightGuard {
+    in_flight: Arc<InFlightMap>,
+    url: String,
+    completed: bool,
+}
+
+impl InFlightGuard {
+    fn finish(mut self, res: &InFlightResult) {
+        self.completed = true;
+        let waiters = {
+            let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&self.url).unwrap_or_default()
+        };
+        for tx in waiters {
+            let _ = tx.send(res.clone());
+        }
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&self.url);
+        }
+    }
+}
+
 pub struct CachingHttpClient {
     inner: Arc<dyn HttpClient>,
     store: Option<Arc<Store>>,
+    in_flight: Arc<InFlightMap>,
 }
 
 impl CachingHttpClient {
@@ -118,7 +170,11 @@ impl CachingHttpClient {
                 .ok();
             s
         });
-        Self { inner, store }
+        Self {
+            inner,
+            store,
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 }
 
@@ -138,23 +194,78 @@ impl HttpClient for CachingHttpClient {
         let url = req.uri().to_string();
         let t0 = std::time::Instant::now();
         let inner = self.inner.clone();
+        let in_flight = self.in_flight.clone();
         async move {
-            if let Some(mut bytes) = store.read(&url) {
-                super::frame_delay::normalize(&mut bytes);
-                phoenix_base::perf::span("media_disk", t0);
-                return Ok(Response::builder().status(200).body(AsyncBody::from(bytes))?);
+            let guard = loop {
+                if let Some(mut bytes) = store.read(&url) {
+                    super::frame_delay::normalize(&mut bytes);
+                    phoenix_base::perf::span("media_disk", t0);
+                    return Ok(Response::builder().status(200).body(AsyncBody::from(bytes))?);
+                }
+                let rx = {
+                    let mut map = in_flight.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(waiters) = map.get_mut(&url) {
+                        let (tx, rx) = oneshot::channel();
+                        waiters.push(tx);
+                        Some(rx)
+                    } else {
+                        map.insert(url.clone(), Vec::new());
+                        None
+                    }
+                };
+                match rx {
+                    Some(rx) => match rx.await {
+                        Ok(Ok(cached)) => {
+                            phoenix_base::perf::span("media_coalesced", t0);
+                            return cached.into_response();
+                        }
+                        Ok(Err(msg)) => return Err(anyhow::anyhow!(msg)),
+                        Err(_) => continue,
+                    },
+                    None => {
+                        break InFlightGuard {
+                            in_flight: in_flight.clone(),
+                            url: url.clone(),
+                            completed: false,
+                        };
+                    }
+                }
+            };
+
+            let fetch: anyhow::Result<CachedResponse> = async {
+                let resp = inner.send(req).await?;
+                phoenix_base::perf::span("media_net", t0);
+                let status = resp.status();
+                let (parts, mut body) = resp.into_parts();
+                let headers: Vec<(String, Vec<u8>)> = parts
+                    .headers
+                    .iter()
+                    .map(|(k, v)| (k.as_str().to_owned(), v.as_bytes().to_vec()))
+                    .collect();
+                let mut bytes = Vec::new();
+                body.read_to_end(&mut bytes).await?;
+                if status.is_success() {
+                    store.write(&url, &bytes);
+                    super::frame_delay::normalize(&mut bytes);
+                }
+                Ok(CachedResponse {
+                    status: status.as_u16(),
+                    headers,
+                    body: Arc::<[u8]>::from(bytes),
+                })
             }
-            let resp = inner.send(req).await?;
-            phoenix_base::perf::span("media_net", t0);
-            if !resp.status().is_success() {
-                return Ok(resp);
+            .await;
+
+            match fetch {
+                Ok(cached) => {
+                    guard.finish(&Ok(cached.clone()));
+                    cached.into_response()
+                }
+                Err(err) => {
+                    guard.finish(&Err(err.to_string()));
+                    Err(err)
+                }
             }
-            let (parts, mut body) = resp.into_parts();
-            let mut bytes = Vec::new();
-            body.read_to_end(&mut bytes).await?;
-            store.write(&url, &bytes);
-            super::frame_delay::normalize(&mut bytes);
-            Ok(Response::from_parts(parts, AsyncBody::from(bytes)))
         }
         .boxed()
     }
@@ -185,5 +296,127 @@ mod tests {
     fn keys_are_stable_and_distinct() {
         assert_eq!(key("https://a/x.png"), key("https://a/x.png"));
         assert_ne!(key("https://a/x.png"), key("https://a/y.png"));
+    }
+
+    #[test]
+    fn coalesces_concurrent_gets_for_same_url() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct GateClient {
+            calls: AtomicUsize,
+            gate: Mutex<Option<oneshot::Receiver<()>>>,
+        }
+
+        impl HttpClient for GateClient {
+            fn user_agent(&self) -> Option<&HeaderValue> {
+                None
+            }
+
+            fn proxy(&self) -> Option<&Url> {
+                None
+            }
+
+            fn send(&self, _req: Request<AsyncBody>) -> BoxFuture<'static, anyhow::Result<Response<AsyncBody>>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let rx = self.gate.lock().unwrap().take();
+                async move {
+                    if let Some(rx) = rx {
+                        let _ = rx.await;
+                    }
+                    Ok(Response::builder().status(200).body(AsyncBody::from(b"gif-bytes".to_vec()))?)
+                }
+                .boxed()
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("phoenix-media-coalesce-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (tx, rx) = oneshot::channel();
+        let inner = Arc::new(GateClient {
+            calls: AtomicUsize::new(0),
+            gate: Mutex::new(Some(rx)),
+        });
+        let client = CachingHttpClient::with_dir(inner.clone(), Some(dir.clone()), CAP_BYTES);
+        let url = "https://cdn.example/anim.gif";
+        let get = || Request::builder().method("GET").uri(url).body(AsyncBody::empty()).unwrap();
+
+        let results = futures::executor::block_on(async {
+            let futs = futures::future::join_all((0..4).map(|_| client.send(get())));
+            let release = async move {
+                let _ = tx.send(());
+            };
+            let (res, ()) = futures::future::join(futs, release).await;
+            res
+        });
+
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 1);
+        for res in results {
+            let mut resp = res.unwrap();
+            assert_eq!(resp.status().as_u16(), 200);
+            let mut out = Vec::new();
+            futures::executor::block_on(resp.body_mut().read_to_end(&mut out)).unwrap();
+            assert_eq!(out, b"gif-bytes");
+        }
+        assert!(client.store.as_ref().unwrap().read(url).is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn waiter_recovers_if_leader_is_cancelled() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct DropFirstClient {
+            calls: AtomicUsize,
+            block_first: Mutex<Option<oneshot::Receiver<()>>>,
+        }
+
+        impl HttpClient for DropFirstClient {
+            fn user_agent(&self) -> Option<&HeaderValue> {
+                None
+            }
+
+            fn proxy(&self) -> Option<&Url> {
+                None
+            }
+
+            fn send(&self, _req: Request<AsyncBody>) -> BoxFuture<'static, anyhow::Result<Response<AsyncBody>>> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                let rx = if n == 0 { self.block_first.lock().unwrap().take() } else { None };
+                async move {
+                    if let Some(rx) = rx {
+                        let _ = rx.await;
+                    }
+                    Ok(Response::builder().status(200).body(AsyncBody::from(b"recovered-gif".to_vec()))?)
+                }
+                .boxed()
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("phoenix-media-cancel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (_hold_tx, hold_rx) = oneshot::channel();
+        let inner = Arc::new(DropFirstClient {
+            calls: AtomicUsize::new(0),
+            block_first: Mutex::new(Some(hold_rx)),
+        });
+        let client = CachingHttpClient::with_dir(inner.clone(), Some(dir.clone()), CAP_BYTES);
+        let url = "https://cdn.example/cancel.gif";
+        let get = || Request::builder().method("GET").uri(url).body(AsyncBody::empty()).unwrap();
+
+        let mut resp = futures::executor::block_on(async {
+            let mut leader = client.send(get());
+            let mut waiter = client.send(get());
+            assert!(futures::poll!(&mut leader).is_pending());
+            assert!(futures::poll!(&mut waiter).is_pending());
+            drop(leader);
+            waiter.await.unwrap()
+        });
+
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(resp.status().as_u16(), 200);
+        let mut out = Vec::new();
+        futures::executor::block_on(resp.body_mut().read_to_end(&mut out)).unwrap();
+        assert_eq!(out, b"recovered-gif");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

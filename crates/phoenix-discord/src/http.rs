@@ -1,5 +1,10 @@
+use std::{sync::Arc, time::Duration};
+
 use futures::{AsyncReadExt, FutureExt, future::BoxFuture};
 use gpui::http_client::{self, AsyncBody, HttpClient, Request, Response, Url, http::HeaderValue};
+
+const MAX_CONCURRENT_CDN_REQUESTS: usize = 24;
+const CDN_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const ALLOWED_HOSTS: &[&str] = &[
     "cdn.discordapp.com",
@@ -29,6 +34,7 @@ pub struct CdnHttpClient {
     client: reqwest::Client,
     rt: tokio::runtime::Handle,
     user_agent: HeaderValue,
+    semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 impl CdnHttpClient {
@@ -36,13 +42,15 @@ impl CdnHttpClient {
         let client = reqwest::Client::builder()
             .user_agent(user_agent)
             .use_rustls_tls()
-            .pool_max_idle_per_host(8)
+            .pool_max_idle_per_host(4)
+            .pool_idle_timeout(CDN_POOL_IDLE_TIMEOUT)
             .build()
             .expect("reqwest client");
         Self {
             client,
             rt,
             user_agent: HeaderValue::from_str(user_agent).unwrap_or(HeaderValue::from_static("discord-phoenix")),
+            semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CDN_REQUESTS)),
         }
     }
 }
@@ -79,11 +87,17 @@ impl HttpClient for CdnHttpClient {
         let (parts, mut body) = req.into_parts();
         let client = self.client.clone();
         let rt = self.rt.clone();
+        let semaphore = self.semaphore.clone();
         async move {
             let mut bytes = Vec::new();
             body.read_to_end(&mut bytes).await?;
             let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())?;
+            let permit = semaphore
+                .acquire_owned()
+                .await
+                .map_err(|_| anyhow::anyhow!("cdn http semaphore closed"))?;
             let task = rt.spawn(async move {
+                let _permit = permit;
                 let mut rb = client.request(method, &url);
                 for (k, v) in parts.headers.iter() {
                     rb = rb.header(k.as_str(), v.as_bytes());
