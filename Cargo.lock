@@ -7373,7 +7373,6 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "libc",
- "mimalloc",
  "notify 9.0.0",
  "notify-rust",
  "parking_lot 0.13.0",
