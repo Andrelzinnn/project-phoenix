@@ -71,9 +71,9 @@ pub mod streamer;
 pub mod theme;
 pub use phoenix_model::thread_recent;
 pub mod tts;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod tray;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub mod tray {
     pub fn running() -> bool {
         false
@@ -151,7 +151,7 @@ fn attach_close_handler(view: &gpui::Entity<app::PhoenixApp>, window: &mut gpui:
             && tray::running()
             && weak.upgrade().is_some_and(|v| v.read(cx).prefs.local.minimize_to_tray);
         if hide {
-            if phoenix_desktop::main_window::is_wayland() {
+            if phoenix_desktop::main_window::is_wayland() || cfg!(windows) {
                 if let Some(view) = weak.upgrade() {
                     view.update(cx, |app, cx| app.prepare_window_hide(cx));
                 }

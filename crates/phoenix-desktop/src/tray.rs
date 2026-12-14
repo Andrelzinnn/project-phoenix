@@ -1,8 +1,9 @@
+#[cfg(target_os = "linux")]
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use std::time::Duration;
 
@@ -10,8 +11,10 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global, WeakEntity};
 
 use crate::host::DesktopHost;
+#[cfg(target_os = "linux")]
 use zbus::object_server::SignalEmitter;
 
+#[cfg(target_os = "linux")]
 pub use crate::activation;
 
 pub static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -57,12 +60,15 @@ pub fn unread_icon(badge: bool, any_unread: bool, mentions: u32, pending: u32) -
     badge && (any_unread || mentions > 0 || pending > 0)
 }
 
+#[cfg(target_os = "linux")]
 pub const LAUNCHER_PATH: &str = "/com/canonical/unity/launcherentry/discord_phoenix";
 
+#[cfg(target_os = "linux")]
 pub fn launcher_uri() -> String {
     format!("application://{}.desktop", phoenix_base::APP_ID)
 }
 
+#[cfg(target_os = "linux")]
 pub fn launcher_props(count: u32) -> HashMap<&'static str, zbus::zvariant::Value<'static>> {
     HashMap::from([("count", zbus::zvariant::Value::from(i64::from(count))), ("count-visible", zbus::zvariant::Value::from(count > 0))])
 }
@@ -84,8 +90,10 @@ pub enum Cmd {
 
 
 
+#[cfg(target_os = "linux")]
 pub const ICON_NAMES: [&str; 6] = ["tray", "tray-unread", "tray-connected", "tray-speaking", "tray-muted", "tray-deafened"];
 
+#[cfg(target_os = "linux")]
 type Pixmap = Vec<(i32, i32, Vec<u8>)>;
 
 pub struct Labels {
@@ -101,6 +109,7 @@ pub struct Labels {
     pub quit: String,
 }
 
+#[cfg(target_os = "linux")]
 fn client_tray_dirs() -> Vec<PathBuf> {
     let Some(home) = phoenix_base::paths::home() else { return Vec::new() };
     let mut out = Vec::new();
@@ -121,16 +130,19 @@ fn client_tray_dirs() -> Vec<PathBuf> {
     out
 }
 
+#[cfg(target_os = "linux")]
 fn argb(img: &image::RgbaImage) -> (i32, i32, Vec<u8>) {
     let data = img.pixels().flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
     (img.width() as i32, img.height() as i32, data)
 }
 
+#[cfg(target_os = "linux")]
 fn load_png(path: &Path) -> Option<image::RgbaImage> {
     let bytes = std::fs::read(path).ok()?;
     Some(image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?.to_rgba8())
 }
 
+#[cfg(target_os = "linux")]
 fn app_pixmap() -> Pixmap {
     let Ok(img) = image::load_from_memory_with_format(crate::WINDOW_ICON_PNG, image::ImageFormat::Png) else {
         return Vec::new();
@@ -138,14 +150,17 @@ fn app_pixmap() -> Pixmap {
     vec![argb(&image::imageops::resize(&img.to_rgba8(), 24, 24, image::imageops::FilterType::Lanczos3))]
 }
 
+#[cfg(target_os = "linux")]
 pub fn tray_file(dir: &Path, name: &str) -> PathBuf {
     dir.join("linux").join(format!("{name}.png"))
 }
 
+#[cfg(target_os = "linux")]
 fn client_pixmaps(dir: &Path, name: &str) -> Pixmap {
     load_png(&tray_file(dir, name)).map(|img| vec![argb(&img)]).unwrap_or_default()
 }
 
+#[cfg(target_os = "linux")]
 pub fn icons() -> HashMap<&'static str, Pixmap> {
     let fallback = app_pixmap();
     let dir = client_tray_dirs().into_iter().next();
@@ -158,9 +173,7 @@ pub fn icons() -> HashMap<&'static str, Pixmap> {
         .collect()
 }
 
-
-
-
+#[cfg(target_os = "linux")]
 pub async fn serve(
     tx: mpsc::UnboundedSender<Cmd>,
     mut states: mpsc::UnboundedReceiver<TrayState>,
@@ -214,12 +227,14 @@ pub async fn serve(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 struct Item {
     tx: mpsc::UnboundedSender<Cmd>,
     icons: HashMap<&'static str, Pixmap>,
     state: TrayState,
 }
 
+#[cfg(target_os = "linux")]
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
 impl Item {
     fn activate(&self, _x: i32, _y: i32) {
@@ -273,6 +288,7 @@ impl Item {
     }
 }
 
+#[cfg(target_os = "linux")]
 struct Menu {
     tx: mpsc::UnboundedSender<Cmd>,
     labels: Labels,
@@ -291,8 +307,10 @@ const ID_SEP_QUIT: i32 = 8;
 const ID_QUIT: i32 = 9;
 const ID_UPDATES: i32 = 10;
 
+#[cfg(target_os = "linux")]
 type Props = HashMap<String, zbus::zvariant::OwnedValue>;
 
+#[cfg(target_os = "linux")]
 fn props(pairs: &[(&str, zbus::zvariant::Value<'_>)]) -> Props {
     pairs
         .iter()
@@ -336,6 +354,30 @@ pub fn menu_ids(state: &TrayState) -> Vec<i32> {
     ids
 }
 
+pub fn cmd_for_id(id: i32) -> Option<Cmd> {
+    match id {
+        ID_OPEN => Some(Cmd::Open),
+        ID_MUTE => Some(Cmd::ToggleMute),
+        ID_DEAFEN => Some(Cmd::ToggleDeafen),
+        ID_VOICE_SETTINGS => Some(Cmd::VoiceSettings),
+        ID_UPDATES => Some(Cmd::CheckUpdates),
+        ID_ACK => Some(Cmd::Acknowledgements),
+        ID_QUIT => Some(Cmd::Quit),
+        _ => None,
+    }
+}
+
+fn mute_label(labels: &Labels, kind: MuteLabel) -> &str {
+    match kind {
+        MuteLabel::Suppressed => &labels.suppressed,
+        MuteLabel::ServerMuted => &labels.server_muted,
+        MuteLabel::ServerDeafened => &labels.server_deafened,
+        MuteLabel::Mute => &labels.mute,
+        MuteLabel::Deafen => &labels.deafen,
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl Menu {
     fn item_props(&self, id: i32) -> Props {
         use zbus::zvariant::Value;
@@ -352,19 +394,11 @@ impl Menu {
             ID_SEP_VOICE | ID_SEP_META | ID_SEP_QUIT => props(&[("type", Value::from("separator"))]),
             ID_MUTE => {
                 let (label, enabled) = mute_item(&self.state);
-                let label = match label {
-                    MuteLabel::Suppressed => &self.labels.suppressed,
-                    MuteLabel::ServerMuted => &self.labels.server_muted,
-                    MuteLabel::ServerDeafened => &self.labels.server_deafened,
-                    MuteLabel::Mute => &self.labels.mute,
-                    MuteLabel::Deafen => &self.labels.deafen,
-                };
-                check(label, self.state.muted || self.state.server_mute || self.state.suppress, enabled)
+                check(mute_label(&self.labels, label), self.state.muted || self.state.server_mute || self.state.suppress, enabled)
             }
             ID_DEAFEN => {
                 let (label, enabled) = deafen_item(&self.state);
-                let label = if label == MuteLabel::ServerDeafened { &self.labels.server_deafened } else { &self.labels.deafen };
-                check(label, self.state.deafened || self.state.server_deaf, enabled)
+                check(mute_label(&self.labels, label), self.state.deafened || self.state.server_deaf, enabled)
             }
             ID_VOICE_SETTINGS => props(&[("label", Value::from(self.labels.voice_settings.as_str()))]),
             ID_UPDATES => props(&[("label", Value::from(self.labels.check_updates.as_str()))]),
@@ -375,6 +409,7 @@ impl Menu {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[zbus::interface(name = "com.canonical.dbusmenu")]
 impl Menu {
     fn get_layout(
@@ -401,17 +436,9 @@ impl Menu {
         if event_id != "clicked" {
             return;
         }
-        let cmd = match id {
-            ID_OPEN => Cmd::Open,
-            ID_MUTE => Cmd::ToggleMute,
-            ID_DEAFEN => Cmd::ToggleDeafen,
-            ID_VOICE_SETTINGS => Cmd::VoiceSettings,
-            ID_UPDATES => Cmd::CheckUpdates,
-            ID_ACK => Cmd::Acknowledgements,
-            ID_QUIT => Cmd::Quit,
-            _ => return,
-        };
-        let _ = self.tx.unbounded_send(cmd);
+        if let Some(cmd) = cmd_for_id(id) {
+            let _ = self.tx.unbounded_send(cmd);
+        }
     }
 
     fn about_to_show(&self, _id: i32) -> bool {
@@ -435,6 +462,152 @@ impl Menu {
     }
 }
 
+#[cfg(windows)]
+mod win {
+    use std::collections::HashMap;
+
+    use futures::channel::mpsc;
+    use gpui::{App, Global};
+    use tray_icon::{
+        Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+        menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    };
+
+    use super::{
+        Cmd, ID_ACK, ID_DEAFEN, ID_MUTE, ID_OPEN, ID_QUIT, ID_SEP_META, ID_SEP_QUIT, ID_SEP_VOICE, ID_UPDATES, ID_VOICE_SETTINGS, Labels, TrayState,
+        cmd_for_id, deafen_item, menu_ids, mute_item, mute_label,
+    };
+    use std::sync::atomic::Ordering;
+
+    pub struct Holder {
+        tray: TrayIcon,
+        labels: Labels,
+        icons: HashMap<&'static str, Icon>,
+        state: TrayState,
+    }
+
+    impl Global for Holder {}
+
+    fn badge_rgba(base: &image::RgbaImage, color: Option<[u8; 4]>) -> Option<Icon> {
+        let mut img = base.clone();
+        if let Some([r, g, b, a]) = color {
+            let (cx, cy, rad_sq) = (25i32, 25i32, 25i32);
+            for y in 20..32u32 {
+                for x in 20..32u32 {
+                    let dx = x as i32 - cx;
+                    let dy = y as i32 - cy;
+                    if dx * dx + dy * dy <= rad_sq {
+                        img.put_pixel(x, y, image::Rgba([r, g, b, a]));
+                    }
+                }
+            }
+        }
+        let (w, h) = img.dimensions();
+        Icon::from_rgba(img.into_raw(), w, h).ok()
+    }
+
+    fn build_icons() -> HashMap<&'static str, Icon> {
+        let Ok(decoded) = image::load_from_memory_with_format(crate::WINDOW_ICON_PNG, image::ImageFormat::Png) else {
+            return HashMap::new();
+        };
+        let base = image::imageops::resize(&decoded.to_rgba8(), 32, 32, image::imageops::FilterType::Lanczos3);
+        let specs = [
+            ("tray", None),
+            ("tray-unread", Some([242, 63, 66, 255])),
+            ("tray-connected", Some([35, 165, 90, 255])),
+            ("tray-speaking", Some([45, 199, 112, 255])),
+            ("tray-muted", Some([242, 63, 66, 255])),
+            ("tray-deafened", Some([242, 63, 66, 255])),
+        ];
+        specs.into_iter().filter_map(|(name, color)| Some((name, badge_rgba(&base, color)?))).collect()
+    }
+
+    fn build_menu(labels: &Labels, state: &TrayState) -> Menu {
+        let menu = Menu::new();
+        for id in menu_ids(state) {
+            let id_str = id.to_string();
+            let res = match id {
+                ID_OPEN => menu.append(&MenuItem::with_id(id_str, &labels.open, true, None)),
+                ID_SEP_VOICE | ID_SEP_META | ID_SEP_QUIT => menu.append(&PredefinedMenuItem::separator()),
+                ID_MUTE => {
+                    let (kind, enabled) = mute_item(state);
+                    let checked = state.muted || state.server_mute || state.suppress;
+                    menu.append(&CheckMenuItem::with_id(id_str, mute_label(labels, kind), enabled, checked, None))
+                }
+                ID_DEAFEN => {
+                    let (kind, enabled) = deafen_item(state);
+                    let checked = state.deafened || state.server_deaf;
+                    menu.append(&CheckMenuItem::with_id(id_str, mute_label(labels, kind), enabled, checked, None))
+                }
+                ID_VOICE_SETTINGS => menu.append(&MenuItem::with_id(id_str, &labels.voice_settings, true, None)),
+                ID_UPDATES => menu.append(&MenuItem::with_id(id_str, &labels.check_updates, true, None)),
+                ID_ACK => menu.append(&MenuItem::with_id(id_str, &labels.acknowledgements, true, None)),
+                ID_QUIT => menu.append(&MenuItem::with_id(id_str, &labels.quit, true, None)),
+                _ => Ok(()),
+            };
+            if let Err(e) = res {
+                tracing::warn!(id, error = %e, "failed to append Windows tray menu item");
+            }
+        }
+        menu
+    }
+
+    pub fn init(tx: mpsc::UnboundedSender<Cmd>, labels: Labels, cx: &mut App) -> bool {
+        let state = TrayState::default();
+        let icons = build_icons();
+        let menu = build_menu(&labels, &state);
+        let tx_click = tx.clone();
+        TrayIconEvent::set_event_handler(Some(move |ev| match ev {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
+                let _ = tx_click.unbounded_send(Cmd::Open);
+            }
+            _ => {}
+        }));
+        MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+            if let Some(cmd) = ev.id().as_ref().parse::<i32>().ok().and_then(cmd_for_id) {
+                let _ = tx.unbounded_send(cmd);
+            }
+        }));
+        let mut builder = TrayIconBuilder::new()
+            .with_tooltip("Discord Phoenix")
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false);
+        if let Some(icon) = icons.get("tray").cloned() {
+            builder = builder.with_icon(icon);
+        }
+        let tray = match builder.build() {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("tray icon unavailable: {e}");
+                return false;
+            }
+        };
+        cx.set_global(Holder { tray, labels, icons, state });
+        super::RUNNING.store(true, Ordering::Relaxed);
+        true
+    }
+
+    pub fn update(st: TrayState, cx: &mut App) {
+        let Some(h) = cx.try_global_mut::<Holder>() else { return };
+        if h.state == st {
+            return;
+        }
+        if h.state.icon() != st.icon()
+            && let Err(e) = h.tray.set_icon(h.icons.get(st.icon()).cloned())
+        {
+            tracing::warn!(error = %e, "failed to update Windows tray icon");
+        }
+        h.state = st;
+        let menu = build_menu(&h.labels, &st);
+        h.tray.set_menu(Some(Box::new(menu)));
+    }
+}
+
 pub struct Target<H: 'static>(pub WeakEntity<H>);
 
 impl<H: 'static> Global for Target<H> {}
@@ -448,6 +621,7 @@ pub fn set_target<H: DesktopHost>(cx: &mut App, app: WeakEntity<H>) {
 }
 
 struct Feed {
+    #[cfg(target_os = "linux")]
     tx: mpsc::UnboundedSender<TrayState>,
     last: Option<TrayState>,
     queued: bool,
@@ -479,9 +653,13 @@ fn push<H: DesktopHost>(cx: &mut App) {
     if changed {
         f.last = st;
         if let Some(st) = st {
+            #[cfg(target_os = "linux")]
             let _ = f.tx.unbounded_send(st);
+            #[cfg(windows)]
+            win::update(st, cx);
         }
     }
+    let f = cx.global_mut::<Feed>();
     if poll {
         f.polling = true;
         cx.spawn(async move |cx| {
@@ -506,11 +684,10 @@ fn push<H: DesktopHost>(cx: &mut App) {
 }
 
 pub fn spawn<H: DesktopHost>(cx: &mut App) {
-    if !cfg!(target_os = "linux") || std::env::var_os("PHOENIX_NO_TRAY").is_some() {
+    if std::env::var_os("PHOENIX_NO_TRAY").is_some() {
         return;
     }
     let (tx, mut rx) = mpsc::unbounded::<Cmd>();
-    let (state_tx, state_rx) = mpsc::unbounded::<TrayState>();
     let labels = Labels {
         open: phoenix_i18n::t!("tray.open").to_string(),
         mute: phoenix_i18n::t!("tray.mute").to_string(),
@@ -523,14 +700,23 @@ pub fn spawn<H: DesktopHost>(cx: &mut App) {
         acknowledgements: phoenix_i18n::t!("tray.acknowledgements").to_string(),
         quit: phoenix_i18n::t!("tray.quit").to_string(),
     };
-    let spawned = std::thread::Builder::new().name("phoenix-tray".into()).spawn(move || {
-        let icons = icons();
-        if let Err(e) = zbus::block_on(serve(tx, state_rx, labels, icons)) {
-            tracing::warn!("tray icon unavailable: {e}");
+    #[cfg(target_os = "linux")]
+    let state_tx = {
+        let (state_tx, state_rx) = mpsc::unbounded::<TrayState>();
+        let spawned = std::thread::Builder::new().name("phoenix-tray".into()).spawn(move || {
+            let icons = icons();
+            if let Err(e) = zbus::block_on(serve(tx, state_rx, labels, icons)) {
+                tracing::warn!("tray icon unavailable: {e}");
+            }
+            RUNNING.store(false, Ordering::Relaxed);
+        });
+        if spawned.is_err() {
+            return;
         }
-        RUNNING.store(false, Ordering::Relaxed);
-    });
-    if spawned.is_err() {
+        state_tx
+    };
+    #[cfg(windows)]
+    if !win::init(tx, labels, cx) {
         return;
     }
     cx.spawn(async move |cx| {
@@ -542,7 +728,13 @@ pub fn spawn<H: DesktopHost>(cx: &mut App) {
         }
     })
     .detach();
-    cx.set_global(Feed { tx: state_tx, last: None, queued: false, polling: false });
+    cx.set_global(Feed {
+        #[cfg(target_os = "linux")]
+        tx: state_tx,
+        last: None,
+        queued: false,
+        polling: false,
+    });
     schedule::<H>(cx);
 }
 
@@ -557,15 +749,21 @@ pub fn activate(cx: &mut App) {
     if let Some(reopen) = cx.try_global::<Reopen>().map(|r| r.0.clone()) {
         reopen(cx);
     }
+    #[cfg(target_os = "linux")]
     let mut token = activation::take();
     for w in cx.windows() {
         let _ = w.update(cx, |_, window, _| {
-            let granted = token.as_deref().is_some_and(|t| activation::activate(window, t));
-            if granted {
-                token = None;
-            } else {
-                window.activate_window();
+            #[cfg(target_os = "linux")]
+            {
+                let granted = token.as_deref().is_some_and(|t| activation::activate(window, t));
+                if granted {
+                    token = None;
+                } else {
+                    window.activate_window();
+                }
             }
+            #[cfg(not(target_os = "linux"))]
+            window.activate_window();
         });
     }
 }
@@ -573,7 +771,16 @@ pub fn activate(cx: &mut App) {
 fn handle<H: DesktopHost>(cmd: Cmd, cx: &mut App) {
     let target = cx.try_global::<Target<H>>().and_then(|t| t.0.upgrade());
     match cmd {
-        Cmd::Quit => H::quit(cx),
+        Cmd::Quit => {
+            #[cfg(windows)]
+            {
+                RUNNING.store(false, Ordering::Relaxed);
+                if cx.has_global::<win::Holder>() {
+                    cx.remove_global::<win::Holder>();
+                }
+            }
+            H::quit(cx);
+        }
         Cmd::Open => activate(cx),
         Cmd::Acknowledgements => cx.open_url("https://discord.com/acknowledgements"),
         Cmd::CheckUpdates | Cmd::ToggleMute | Cmd::ToggleDeafen | Cmd::VoiceSettings => {
@@ -591,6 +798,7 @@ fn handle<H: DesktopHost>(cmd: Cmd, cx: &mut App) {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn tray_uses_the_linux_png_like_the_client() {
         assert_eq!(tray_file(Path::new("/s"), "tray-unread"), Path::new("/s/linux/tray-unread.png"));
@@ -642,6 +850,7 @@ mod tests {
         assert!(!unread_icon(false, true, 3, 1));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn launcher_entry_carries_the_count() {
         assert_eq!(launcher_uri(), "application://discord-phoenix.desktop");
@@ -649,5 +858,18 @@ mod tests {
         assert_eq!(p["count"], zbus::zvariant::Value::from(4i64));
         assert_eq!(p["count-visible"], zbus::zvariant::Value::from(true));
         assert_eq!(launcher_props(0)["count-visible"], zbus::zvariant::Value::from(false));
+    }
+
+    #[test]
+    fn cmd_for_id_maps_menu_entries() {
+        assert_eq!(cmd_for_id(ID_OPEN), Some(Cmd::Open));
+        assert_eq!(cmd_for_id(ID_MUTE), Some(Cmd::ToggleMute));
+        assert_eq!(cmd_for_id(ID_DEAFEN), Some(Cmd::ToggleDeafen));
+        assert_eq!(cmd_for_id(ID_VOICE_SETTINGS), Some(Cmd::VoiceSettings));
+        assert_eq!(cmd_for_id(ID_UPDATES), Some(Cmd::CheckUpdates));
+        assert_eq!(cmd_for_id(ID_ACK), Some(Cmd::Acknowledgements));
+        assert_eq!(cmd_for_id(ID_QUIT), Some(Cmd::Quit));
+        assert_eq!(cmd_for_id(ID_SEP_VOICE), None);
+        assert_eq!(cmd_for_id(999), None);
     }
 }

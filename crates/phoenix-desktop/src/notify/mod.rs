@@ -628,10 +628,33 @@ pub fn spawn<H: crate::host::DesktopHost>(cx: &mut gpui::App) {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn spawn<H: crate::host::DesktopHost>(_: &mut gpui::App) {
+pub fn spawn<H: crate::host::DesktopHost>(cx: &mut gpui::App) {
     phoenix_backend::hooks::install(Box::new(Hooks));
     #[cfg(windows)]
-    windows::register();
+    {
+        use futures::StreamExt;
+        windows::register();
+        if std::env::var_os("PHOENIX_NO_NOTIFY").is_some() {
+            return;
+        }
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Target>();
+        windows::install_click_tx(tx);
+        cx.spawn(async move |cx| {
+            while let Some(target) = rx.next().await {
+                cx.update(|cx| open_target::<H>(target, cx));
+            }
+        })
+        .detach();
+    }
+    #[cfg(not(windows))]
+    let _ = cx;
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn open_target<H: crate::host::DesktopHost>(target: Target, cx: &mut gpui::App) {
+    crate::tray::activate(cx);
+    let Some(app) = cx.try_global::<crate::tray::Target<H>>().and_then(|t| t.0.upgrade()) else { return };
+    app.update(cx, |a, cx| a.open_notification(target, cx));
 }
 
 #[cfg(target_os = "linux")]
@@ -639,9 +662,7 @@ fn on_click<H: crate::host::DesktopHost>(c: dbus::Click, cx: &mut gpui::App) {
     if let Some(t) = c.token {
         crate::activation::provide(t);
     }
-    crate::tray::activate(cx);
-    let Some(app) = cx.try_global::<crate::tray::Target<H>>().and_then(|t| t.0.upgrade()) else { return };
-    app.update(cx, |a, cx| a.open_notification(c.target, cx));
+    open_target::<H>(c.target, cx);
 }
 
 pub fn collapse_sync_body(changed: impl IntoIterator<Item = (u64, u64, bool)>) -> Option<Value> {

@@ -17,7 +17,7 @@ pub mod shortcuts;
 pub mod sounds;
 pub mod splash;
 pub mod streamer;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod tray;
 pub mod tts;
 pub mod updater;

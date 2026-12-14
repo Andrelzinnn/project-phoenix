@@ -103,7 +103,7 @@ impl DesktopHost for PhoenixApp {
         cx.notify();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn tray_state(&self) -> phoenix_desktop::tray::TrayState {
         use phoenix_desktop::tray::{TrayState, unread_icon};
         let connected = self.vc.voice_channel.is_some();
@@ -125,7 +125,7 @@ impl DesktopHost for PhoenixApp {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn tray_command(&mut self, cmd: phoenix_desktop::tray::Cmd, cx: &mut Context<Self>) {
         use phoenix_desktop::tray::Cmd;
         match cmd {

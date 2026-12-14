@@ -38,10 +38,26 @@ fn set_process_app_id() {
     }
 }
 
+static CLICKS: std::sync::OnceLock<futures::channel::mpsc::UnboundedSender<super::Target>> = std::sync::OnceLock::new();
+
+pub fn install_click_tx(tx: futures::channel::mpsc::UnboundedSender<super::Target>) {
+    let _ = CLICKS.set(tx);
+}
+
 pub fn show(t: &super::Toast) {
     use tauri_winrt_notification::{IconCrop, Toast};
     let avatar = t.icon.as_deref().and_then(avatar_file);
-    let mut toast = Toast::new(APP_USER_MODEL_ID).title(&t.title).text1(&t.body).sound(None);
+    let target = t.target.clone();
+    let mut toast = Toast::new(APP_USER_MODEL_ID)
+        .title(&t.title)
+        .text1(&t.body)
+        .sound(None)
+        .on_activated(move |_| {
+            if let Some(tx) = CLICKS.get() {
+                let _ = tx.unbounded_send(target.clone());
+            }
+            Ok(())
+        });
     if let Some(path) = &avatar {
         toast = toast.icon(path, if t.round { IconCrop::Circular } else { IconCrop::Square }, "");
     }
