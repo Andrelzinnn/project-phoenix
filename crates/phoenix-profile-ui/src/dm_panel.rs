@@ -74,6 +74,12 @@ pub fn timer_text(secs: i64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
+pub fn progress_time_text(secs: i64) -> String {
+    let secs = secs.max(0);
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 { format!("{h:02}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
+}
+
 pub fn party_text(a: &Activity) -> Option<SharedString> {
     if a.kind != ActivityKind::Playing {
         return None;
@@ -272,6 +278,11 @@ mod tests {
         assert_eq!(timer_text(754), "12:34");
         assert_eq!(timer_text(3600 + 2 * 60 + 3), "1:02:03");
         assert_eq!(timer_text(-4), "0:00");
+        assert_eq!(progress_time_text(8), "00:08");
+        assert_eq!(progress_time_text(74), "01:14");
+        assert_eq!(progress_time_text(221), "03:41");
+        assert_eq!(progress_time_text(3600 + 2 * 60 + 3), "01:02:03");
+        assert_eq!(progress_time_text(-4), "00:00");
     }
 
     #[test]

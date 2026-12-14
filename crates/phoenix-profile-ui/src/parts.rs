@@ -141,8 +141,8 @@ pub fn activity_art(a: &Activity, fallback_art: Option<&SharedString>, size_px: 
         if let Some(su) = badge_url {
             let mut badge = div()
                 .absolute()
-                .right(z(-3.))
-                .bottom(z(-3.))
+                .right(z(-4.))
+                .bottom(z(-4.))
                 .size(z(bs))
                 .rounded_full()
                 .bg(ring_bg)
@@ -174,30 +174,39 @@ pub fn activity_art(a: &Activity, fallback_art: Option<&SharedString>, size_px: 
 pub fn activity_progress_bar(elapsed: i64, duration: i64, frac: f32) -> Div {
     let label = |secs: i64| {
         div()
-            .text_size(z(11.))
-            .line_height(z(14.))
+            .text_size(z(12.))
+            .line_height(z(16.))
+            .font_family(phoenix_text::fonts::mono_family())
             .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
             .text_color(c(tok(idx::TEXT_DEFAULT)))
             .flex_none()
             .whitespace_nowrap()
-            .child(crate::dm_panel::timer_text(secs))
+            .child(crate::dm_panel::progress_time_text(secs))
     };
+    let clamped = frac.clamp(0., 1.);
     div()
         .w_full()
         .min_w_0()
         .flex()
         .items_center()
-        .gap(z(6.))
+        .gap(z(8.))
         .child(label(elapsed))
         .child(
             div()
                 .flex_1()
                 .min_w(z(24.))
                 .h(z(3.))
-                .rounded(z(2.))
+                .rounded_full()
                 .bg(c(tok(idx::BACKGROUND_MOD_NORMAL)))
                 .overflow_hidden()
-                .child(div().h_full().rounded(z(2.)).min_w(z(3.)).w(gpui::relative(frac.clamp(0., 1.))).bg(c(tok(idx::INTERACTIVE_TEXT_ACTIVE)))),
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .when(clamped > 0., |d| d.min_w(z(3.)))
+                        .w(gpui::relative(clamped))
+                        .bg(c(tok(idx::INTERACTIVE_TEXT_ACTIVE))),
+                ),
         )
         .child(label(duration))
 }
@@ -223,7 +232,7 @@ pub fn activity_elapsed_badge(a: &Activity, secs: i64) -> Div {
         )
 }
 
-pub fn activity_block(a: &Activity, big: bool, bot: bool) -> Option<AnyElement> {
+fn activity_block_inner(a: &Activity, big: bool, bot: bool, menu: Option<(Id, u64)>) -> Option<Div> {
     let title = activity_header(a)?;
     let (line1, lines) = activity_lines(a);
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -232,9 +241,45 @@ pub fn activity_block(a: &Activity, big: bool, bot: bool) -> Option<AnyElement> 
         .start
         .filter(|_| !bot && prog.is_none() && a.kind != ActivityKind::Streaming)
         .map(|start| activity_elapsed_badge(a, (now_ms - start).max(0) / 1000));
-    let s = if big { 60. } else { 48. };
     let ring_bg = c(tok(idx::USER_PROFILE_OVERLAY_BACKGROUND_HOVER));
-    let art = (!bot).then(|| activity_art(a, None, s, ring_bg));
+    let art = (!bot).then(|| activity_art(a, None, 60., ring_bg));
+    let header = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(z(4.))
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(z(12.))
+                .line_height(z(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(tok(idx::TEXT_DEFAULT)))
+                .text_ellipsis()
+                .child(title),
+        )
+        .when_some(menu, |d, (uid, key)| {
+            d.child(
+                div()
+                    .id(("status-activity-more", key))
+                    .flex()
+                    .flex_none()
+                    .mr(z(2.))
+                    .cursor_pointer()
+                    .tooltip(phoenix_ui_kit::tooltip::tip(phoenix_i18n::t!("profile.more")))
+                    .on_click(move |ev: &gpui::ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        phoenix_voice_ui::voice_row::open_activity_menu(ev.position(), uid, window);
+                    })
+                    .child(svg().path(icons::path("more-horizontal")).size(z(16.)).text_color(c(tok(idx::INTERACTIVE_TEXT_DEFAULT)))),
+            )
+        });
     Some(
         div()
             .w_full()
@@ -243,30 +288,18 @@ pub fn activity_block(a: &Activity, big: bool, bot: bool) -> Option<AnyElement> 
             .flex()
             .flex_col()
             .gap(z(8.))
-            .p(z(if big { 12. } else { 8. }))
+            .p(z(12.))
             .rounded(z(if big { 12. } else { 8. }))
-            .bg(c(tok(idx::USER_PROFILE_OVERLAY_BACKGROUND_HOVER)))
+            .bg(ring_bg)
             .border_1()
             .border_color(c(tok(idx::BORDER_SUBTLE)))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(z(12.))
-                    .line_height(z(16.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(tok(idx::TEXT_DEFAULT)))
-                    .text_ellipsis()
-                    .child(title),
-            )
+            .child(header)
             .child(
                 div()
                     .w_full()
                     .min_w_0()
                     .flex()
-                    .gap(z(if big { 12. } else { 8. }))
+                    .gap(z(12.))
                     .items_center()
                     .children(art)
                     .child(
@@ -276,7 +309,7 @@ pub fn activity_block(a: &Activity, big: bool, bot: bool) -> Option<AnyElement> 
                             .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .gap(z(4.))
+                            .gap(z(6.))
                             .child(
                                 div()
                                     .w_full()
@@ -284,6 +317,7 @@ pub fn activity_block(a: &Activity, big: bool, bot: bool) -> Option<AnyElement> 
                                     .overflow_hidden()
                                     .flex()
                                     .flex_col()
+                                    .gap(z(2.))
                                     .when_some(line1, |d, l| {
                                         d.child(
                                             div()
@@ -315,9 +349,17 @@ pub fn activity_block(a: &Activity, big: bool, bot: bool) -> Option<AnyElement> 
                             .children(timer)
                             .children(prog.map(|(e, d, f)| activity_progress_bar(e, d, f))),
                     ),
-            )
-            .into_any_element(),
+            ),
     )
+}
+
+pub fn activity_block(a: &Activity, big: bool, bot: bool) -> Option<AnyElement> {
+    activity_block_inner(a, big, bot, None).map(IntoElement::into_any_element)
+}
+
+pub(crate) fn activity_block_interactive(a: &Activity, uid: Id, idx: usize) -> Option<gpui::Stateful<Div>> {
+    let key = uid.0.wrapping_mul(16).wrapping_add(idx as u64);
+    activity_block_inner(a, false, false, Some((uid, key))).map(|d| d.id(("status-activity", key)))
 }
 
 pub fn section_heading(t: SharedString) -> Div {
@@ -592,11 +634,12 @@ pub fn mutual_tab_label<N: PartialEq + Default + std::fmt::Display>(n: N, none: 
     if n == N::default() { phoenix_i18n::t!(none) } else { phoenix_i18n::t!(some, n = n) }
 }
 
-fn activity_lines(a: &Activity) -> (Option<SharedString>, Vec<SharedString>) {
+pub(crate) fn activity_lines(a: &Activity) -> (Option<SharedString>, Vec<SharedString>) {
     let listening = a.kind == ActivityKind::Listening;
     let non_empty = |s: &Option<SharedString>| s.as_ref().map(|x| x.trim()).filter(|x| !x.is_empty()).map(|x| SharedString::from(x.to_owned()));
     let details = non_empty(&a.details);
     let state = non_empty(&a.state);
+    let large_text = non_empty(&a.large_text);
     let line1 = if listening || a.kind == ActivityKind::Streaming {
         details.clone().or_else(|| Some(a.name.clone()))
     } else {
@@ -606,7 +649,13 @@ fn activity_lines(a: &Activity) -> (Option<SharedString>, Vec<SharedString>) {
     if listening {
         if let Some(s) = state {
             let artists = s.split("; ").collect::<Vec<_>>().join(", ");
-            lines.push(phoenix_i18n::t!("activity.by", s = artists));
+            lines.push(SharedString::from(artists));
+        }
+        if let Some(album) = large_text
+            && line1.as_deref() != Some(album.as_ref())
+            && album.as_ref() != a.name.as_ref()
+        {
+            lines.push(album);
         }
     } else {
         if a.kind != ActivityKind::Streaming {
@@ -782,22 +831,24 @@ mod activity_header_tests {
             name: "Apple Music".into(),
             details: Some("G.O.A.T.".into()),
             state: Some("The Notorious B.I.G.".into()),
+            large_text: Some("Ready to Die".into()),
             ..Default::default()
         };
         let (line1, lines) = activity_lines(&a);
         assert_eq!(line1.as_deref(), Some("G.O.A.T."));
-        assert_eq!(
-            lines,
-            vec![phoenix_i18n::t!("activity.by", s = "The Notorious B.I.G.")]
-        );
+        assert_eq!(lines, vec![gpui::SharedString::from("The Notorious B.I.G."), gpui::SharedString::from("Ready to Die")]);
 
         a.details = None;
-        let (line1, _) = activity_lines(&a);
+        a.large_text = Some("Apple Music".into());
+        let (line1, lines) = activity_lines(&a);
         assert_eq!(line1.as_deref(), Some("Apple Music"));
+        assert_eq!(lines, vec![gpui::SharedString::from("The Notorious B.I.G.")]);
 
+        a.details = Some("Xerces".into());
         a.state = Some("Artist A; Artist B".into());
+        a.large_text = Some("Xerces".into());
         let (_, lines) = activity_lines(&a);
-        assert_eq!(lines, vec![phoenix_i18n::t!("activity.by", s = "Artist A, Artist B")]);
+        assert_eq!(lines, vec![gpui::SharedString::from("Artist A, Artist B")]);
 
         let playing = Activity {
             kind: ActivityKind::Playing,

@@ -163,12 +163,18 @@ fn render_inner<H: StatusViewHost>(app: &H, window: &mut Window, cx: &mut Contex
         body = body.child(crate::widgets::render_compact(w, &col));
     }
     if presence != Presence::Offline {
-        if i.acts.iter().any(|a| a.start.is_some()) {
+        let live = crate::dm_panel::live_activities(i.acts);
+        if live.iter().any(|a| a.start.is_some()) {
             phoenix_ui_kit::ticker::keep_ticking(cx);
         }
-        for a in i.acts {
-            if let Some(b) = crate::parts::activity_block(a, false, false) {
-                body = body.child(div().pb(z(8.)).child(b));
+        for (n, a) in live.into_iter().enumerate() {
+            if let Some(b) = crate::parts::activity_block_interactive(a, me, n) {
+                body = body.child(
+                    div().pb(z(8.)).child(
+                        b.cursor_pointer()
+                            .on_click(cx.listener(move |a: &mut H, _, _, cx| a.open_profile_modal_at(me, crate::dm_panel::ACTIVITY_TAB, cx))),
+                    ),
+                );
             }
         }
         body = body.children(app.own_activity_card(cx));

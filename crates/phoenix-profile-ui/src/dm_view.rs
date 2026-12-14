@@ -89,21 +89,18 @@ pub fn activity_card<H: DmProfileHost>(app: &H, a: &Activity, n: usize, bot: boo
     let spotify = a.is_spotify();
     let listening = a.kind == ActivityKind::Listening;
     let non_empty = |s: &Option<SharedString>| s.as_ref().map(|x| x.trim()).filter(|x| !x.is_empty()).map(|x| SharedString::from(x.to_owned()));
-    let details_text = non_empty(&a.details);
-    let state_text = non_empty(&a.state);
-    let heading = if listening || a.kind == ActivityKind::Streaming {
-        details_text.clone().or_else(|| Some(a.name.clone()))
-    } else {
-        Some(a.name.clone())
-    };
-    let mut lines: Vec<SharedString> = Vec::new();
     let mut party = None;
-    if listening {
-        if let Some(s) = state_text {
-            let artists = s.split("; ").collect::<Vec<_>>().join(", ");
-            lines.push(t!("activity.by", s = artists));
-        }
+    let (heading, lines) = if listening {
+        crate::parts::activity_lines(a)
     } else {
+        let details_text = non_empty(&a.details);
+        let state_text = non_empty(&a.state);
+        let heading = if a.kind == ActivityKind::Streaming {
+            details_text.clone().or_else(|| Some(a.name.clone()))
+        } else {
+            Some(a.name.clone())
+        };
+        let mut lines = Vec::new();
         if a.kind != ActivityKind::Streaming {
             lines.extend(details_text);
         }
@@ -111,7 +108,8 @@ pub fn activity_card<H: DmProfileHost>(app: &H, a: &Activity, n: usize, bot: boo
         if party.is_none() {
             lines.extend(state_text);
         }
-    }
+        (heading, lines)
+    };
     let key = uid.0.wrapping_mul(16).wrapping_add(n as u64);
     let others = !bot && uid != app.me().id;
     let state_row = party.map(|p| {
@@ -120,22 +118,7 @@ pub fn activity_card<H: DmProfileHost>(app: &H, a: &Activity, n: usize, bot: boo
     });
     let progress_bar = progress(a, chrono::Utc::now().timestamp_millis()).map(|(elapsed, duration, frac)| {
         phoenix_ui_kit::ticker::keep_ticking(cx);
-        let label = |secs: i64| div().text_size(z(12.)).line_height(z(16.)).font_family(phoenix_text::fonts::mono_family()).text_color(c(tok(idx::TEXT_DEFAULT))).flex_none().child(timer_text(secs));
-        div()
-            .flex()
-            .items_center()
-            .gap(z(8.))
-            .w_full()
-            .child(label(elapsed))
-            .child(
-                div()
-                    .flex_1()
-                    .h(z(2.))
-                    .rounded(z(2.))
-                    .bg(c(tok(idx::BACKGROUND_MOD_NORMAL)))
-                    .child(div().h_full().rounded(z(2.)).min_w(z(4.)).w(gpui::relative(frac)).bg(c(tok(idx::INTERACTIVE_TEXT_ACTIVE)))),
-            )
-            .child(label(duration))
+        crate::parts::activity_progress_bar(elapsed, duration, frac)
     });
     let mut buttons: Vec<gpui::Stateful<Div>> = Vec::new();
     if others {
@@ -196,7 +179,7 @@ pub fn activity_card<H: DmProfileHost>(app: &H, a: &Activity, n: usize, bot: boo
                 .flex()
                 .flex_col()
                 .when_some(heading, |d, h| {
-                    d.child(div().w_full().min_w_0().overflow_hidden().text_size(z(14.)).line_height(z(18.)).font_weight(FontWeight::SEMIBOLD).text_color(text_default).text_ellipsis().whitespace_nowrap().child(h))
+                    d.child(div().w_full().min_w_0().overflow_hidden().text_size(z(14.)).line_height(z(18.)).font_weight(FontWeight::SEMIBOLD).text_color(c(tok(idx::TEXT_STRONG))).text_ellipsis().whitespace_nowrap().child(h))
                 })
                 .children(lines.into_iter().map(|l| div().w_full().min_w_0().overflow_hidden().text_size(z(12.)).line_height(z(16.)).text_color(text_default).text_ellipsis().whitespace_nowrap().child(l)))
                 .children(state_row),
