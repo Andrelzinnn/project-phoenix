@@ -13,6 +13,7 @@ impl PhoenixApp {
 
     pub(crate) fn join_voice_with_sound(&mut self, ch: Option<Id>, play_sound: bool, cx: &mut Context<Self>) {
         self.vc.pending_entrance_sound = ch.filter(|ch| play_sound && Some(*ch) != self.vc.voice_channel);
+        self.vc.joining_voice_channel = ch;
         crate::voice::soundboard::stop_all();
         if ch.is_some() {
             crate::ui::voice_effects::prewarm();

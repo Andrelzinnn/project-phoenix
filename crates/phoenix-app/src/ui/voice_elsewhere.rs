@@ -129,4 +129,48 @@ mod tests {
             })
             .unwrap();
     }
+
+    #[gpui::test]
+    fn switching_between_guild_and_dm_keeps_voice_channel_across_intermediate_leave(cx: &mut gpui::TestAppContext) {
+        let backend = Arc::new(MockBackend::synchronous());
+        let ready = futures::executor::block_on(backend.login(crate::backend::Credentials::Token("x".into()))).unwrap();
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|w, cx| PhoenixApp::new(backend.clone(), w, cx));
+        window
+            .update(cx, |app, _, cx| {
+                app.apply_ready(ready, cx);
+                let mut voices = app
+                    .guilds
+                    .iter()
+                    .filter_map(|g| {
+                        app.guild_channels
+                            .get(&g.id)?
+                            .iter()
+                            .copied()
+                            .find(|c| app.channels[c].kind == ChannelKind::Voice)
+                            .map(|c| (g.id, c))
+                    });
+                let (g1, v1) = voices.next().unwrap();
+                let dm = app.dms[0];
+                let me = app.me.id;
+
+                app.apply_voice_state(Some(g1), Some(v1), me, true);
+                assert_eq!(app.vc.voice_channel, Some(v1));
+
+                app.join_voice_with_sound(Some(dm), false, cx);
+                app.apply_voice_state(Some(g1), None, me, true);
+                assert_eq!(app.vc.voice_channel, Some(v1));
+                app.apply_voice_state(None, Some(dm), me, true);
+                assert_eq!(app.vc.voice_channel, Some(dm));
+                assert_eq!(app.vc.joining_voice_channel, None);
+
+                app.join_voice_with_sound(Some(v1), false, cx);
+                app.apply_voice_state(None, None, me, true);
+                assert_eq!(app.vc.voice_channel, Some(dm));
+                app.apply_voice_state(Some(g1), Some(v1), me, true);
+                assert_eq!(app.vc.voice_channel, Some(v1));
+                assert_eq!(app.vc.joining_voice_channel, None);
+            })
+            .unwrap();
+    }
 }

@@ -516,10 +516,13 @@ impl PhoenixApp {
             crate::voice::roster::reset(self);
             self.vc.voice_taken_elsewhere = self.vc.voice_channel;
             self.vc.voice_channel = None;
+            self.vc.joining_voice_channel = None;
             self.vc.pending_own_voice = None;
         }
         if user == self.me.id && own {
-            let stale_leave = channel.is_none() && guild.is_some() && call_guild.is_some_and(|g| g != guild);
+            let target_guild = self.vc.joining_voice_channel.and_then(|c| self.channels.get(&c)).map(|c| c.guild);
+            let switching_away = channel.is_none() && self.vc.joining_voice_channel.is_some() && target_guild.is_some_and(|tg| tg != guild);
+            let stale_leave = switching_away || (channel.is_none() && guild.is_some() && call_guild.is_some_and(|g| g != guild));
             if !stale_leave {
                 let prev = self.vc.voice_channel;
                 if channel != prev {
@@ -528,6 +531,9 @@ impl PhoenixApp {
                 if channel.is_some() {
                     crate::ui::voice_effects::prewarm();
                     self.vc.voice_taken_elsewhere = None;
+                }
+                if channel == self.vc.joining_voice_channel || channel.is_none() {
+                    self.vc.joining_voice_channel = None;
                 }
                 self.vc.voice_channel = channel;
                 self.vc.pending_own_voice = channel.filter(|c| !self.channels.contains_key(c));

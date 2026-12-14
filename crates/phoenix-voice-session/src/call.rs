@@ -135,7 +135,10 @@ struct State {
     target: Option<Target>,
     session_id: Option<String>,
     server: Option<(String, String)>,
+    stale_token: Option<String>,
+    server_fresh: bool,
     running: Option<Running>,
+    stopping_engine: Option<std::thread::JoinHandle<()>>,
     generation: u64,
     retries: u32,
     joining: bool,
@@ -604,6 +607,7 @@ fn stop(st: &mut State) {
     st.camera_on = false;
     manager().control.clear_priority_speakers();
     remote().lock().clear();
+    rotations().lock().clear();
     stop_own_stream(st, None);
     for key in st.watches.keys().cloned().collect::<Vec<_>>() {
         stop_watch(st, &key);
@@ -614,7 +618,13 @@ fn stop(st: &mut State) {
     if let Some(r) = st.running.take() {
         r.conn.close();
         if let Some(e) = r.engine {
-            std::thread::spawn(move || e.stop());
+            if let Some(handle) = st.stopping_engine.take() {
+                let _ = handle.join();
+            }
+            match std::thread::Builder::new().name("phoenix-audio-stop".into()).spawn(move || e.stop()) {
+                Ok(handle) => st.stopping_engine = Some(handle),
+                Err(err) => tracing::warn!(error = %err, "failed to spawn audio engine stop thread"),
+            }
         }
     }
 }
@@ -759,6 +769,9 @@ impl VoiceManager {
             return;
         };
         let (out_tx, out_rx) = mpsc::unbounded_channel();
+        if let Some(handle) = st.stopping_engine.take() {
+            let _ = handle.join();
+        }
         let engine = start_engine(&self.control, st, out_tx.clone());
         let sink = Arc::new(Mutex::new(engine.as_ref().map(|e| e.sink())));
         let info = VoiceConnectInfo {
@@ -802,6 +815,7 @@ impl VoiceManager {
                         {
                             let mut st = manager().state.lock();
                             st.retries = 0;
+                            st.server_fresh = false;
                             if let Some(k) = st.pending_watch.take() {
                                 start_watch(&mut st, k);
                             }
@@ -1548,7 +1562,14 @@ enum Step {
 fn begin_join(st: &mut State, next: Option<Target>) -> Option<Target> {
     st.generation += 1;
     st.session_id = None;
-    st.server = None;
+    st.stale_token = match (st.target, next) {
+        (Some(prev), Some(n)) if prev.guild == n.guild => st.server.take().map(|(_, tok)| tok),
+        _ => {
+            st.server = None;
+            None
+        }
+    };
+    st.server_fresh = false;
     st.joining = next.is_some();
     match next {
         Some(t) => st.target.replace(t),
@@ -1565,17 +1586,29 @@ fn on_voice_state(st: &mut State, action: OwnVoice, session: &str) -> Step {
         OwnVoice::Ignore => Step::Nothing,
         OwnVoice::Left => {
             st.target = None;
+            st.server = None;
+            st.stale_token = None;
+            st.server_fresh = false;
             Step::Idle
         }
         OwnVoice::Moved(t) => {
             st.target = Some(t);
-            st.joining = false;
             st.session_id = Some(session.to_owned());
-            Step::Restart
+            if st.server_fresh && st.server.is_some() {
+                st.server_fresh = false;
+                st.joining = false;
+                Step::Restart
+            } else {
+                st.stale_token = st.server.take().map(|(_, tok)| tok);
+                st.server_fresh = false;
+                st.joining = true;
+                Step::AwaitEndpoint
+            }
         }
         OwnVoice::Joined(t) => {
             st.target = Some(t);
             st.joining = false;
+            st.server_fresh = false;
             if st.session_id.as_deref() != Some(session) {
                 st.session_id = Some(session.to_owned());
             }
@@ -1595,16 +1628,22 @@ fn on_server_update(st: &mut State, guild: Option<u64>, channel: Option<u64>, en
     }
     match endpoint {
         Some(ep) => {
+            if st.joining && st.stale_token.as_deref() == Some(token) {
+                return Step::Nothing;
+            }
             let new = Some((ep.to_owned(), token.to_owned()));
             if st.server == new && running {
                 return Step::Nothing;
             }
             st.retries = 0;
+            st.stale_token = None;
+            st.server_fresh = running && !st.joining;
             st.server = new;
             Step::Restart
         }
         None => {
             st.server = None;
+            st.server_fresh = false;
             Step::AwaitEndpoint
         }
     }
@@ -2102,5 +2141,56 @@ mod voice_state_tests {
         assert!(own_session("abc", "abc"));
         assert!(!own_session("abc", "def"));
         assert!(own_session("", "def") && own_session("abc", ""));
+    }
+
+    #[test]
+    fn stale_server_token_from_previous_channel_is_ignored_during_same_guild_switch() {
+        let mut s = Sim::connected(A);
+        s.join(A2);
+        s.server(Some(10), "tok-a");
+        assert_eq!(s.live, None);
+        s.state(true, "me", Some(10), Some(101));
+        assert_eq!(s.live, None);
+        s.server(Some(10), "tok-b");
+        assert_eq!(s.live, live(101, "me", "tok-b"));
+    }
+
+    #[test]
+    fn moderator_move_awaits_new_server_token_then_connects() {
+        let mut s = Sim::connected(A);
+        s.state(true, "me", Some(10), Some(101));
+        assert_eq!(s.live, None);
+        assert_eq!(s.st.target, Some(A2));
+        s.server(Some(10), "tok-a");
+        assert_eq!(s.live, None);
+        s.server(Some(10), "tok-b");
+        assert_eq!(s.live, live(101, "me", "tok-b"));
+    }
+
+    #[test]
+    fn moderator_move_with_reversed_server_update_restarts_with_new_channel() {
+        let mut s = Sim::connected(A);
+        s.server(Some(10), "tok-b");
+        assert_eq!(s.live, live(100, "me", "tok-b"));
+        s.state(true, "me", Some(10), Some(101));
+        assert_eq!(s.live, live(101, "me", "tok-b"));
+    }
+
+    #[test]
+    fn switching_between_guild_and_dm_connects_cleanly() {
+        const DM: Target = Target { guild: None, channel: 300 };
+        let mut s = Sim::connected(A);
+        s.join(DM);
+        s.state(true, "me", Some(10), None);
+        assert_eq!(s.live, None);
+        s.state(true, "me", None, Some(300));
+        s.server(None, "tok-dm");
+        assert_eq!(s.live, live(300, "me", "tok-dm"));
+
+        s.join(A2);
+        s.state(true, "me", None, None);
+        s.state(true, "me", Some(10), Some(101));
+        s.server(Some(10), "tok-a2");
+        assert_eq!(s.live, live(101, "me", "tok-a2"));
     }
 }

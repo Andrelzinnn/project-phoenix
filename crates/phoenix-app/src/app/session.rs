@@ -107,6 +107,7 @@ impl PhoenixApp {
         self.composing.replying_to = None;
         self.composing.editing = None;
         self.vc.voice_channel = None;
+        self.vc.joining_voice_channel = None;
         self.vc.voice_taken_elsewhere = None;
         self.switcher = None;
         self.chat = Default::default();
