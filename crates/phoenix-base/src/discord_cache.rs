@@ -187,12 +187,49 @@ pub fn read_body(entry: &Path) -> Option<String> {
     Some(out)
 }
 
+const CACHE_SUBPATHS: &[&[&str]] = &[
+    &["discord", "Cache", "Cache_Data"],
+    &["discordcanary", "Cache", "Cache_Data"],
+    &["discordptb", "Cache", "Cache_Data"],
+    &["vesktop", "sessionData", "Cache", "Cache_Data"],
+    &["equibop", "sessionData", "Cache", "Cache_Data"],
+    &["legcord", "Cache", "Cache_Data"],
+    &["armcord", "Cache", "Cache_Data"],
+    &["WebCord", "Cache", "Cache_Data"],
+    &["dorion", "Cache", "Cache_Data"],
+];
+
+fn cache_mtime(dir: &Path) -> std::time::SystemTime {
+    std::fs::metadata(dir.join("index"))
+        .or_else(|_| std::fs::metadata(dir))
+        .and_then(|m| m.modified())
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+}
+
+fn discord_caches_in(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for r in roots {
+        for sub in CACHE_SUBPATHS {
+            let p = sub.iter().fold(r.clone(), |acc, seg| acc.join(seg));
+            if p.is_dir() && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(cache_mtime(a)));
+    out
+}
+
 pub fn discord_caches() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(h) = crate::paths::home() {
         roots.push(h.join(".config"));
         roots.push(h.join(".var/app/com.discordapp.Discord/config"));
         roots.push(h.join(".var/app/com.discordapp.DiscordCanary/config"));
+        roots.push(h.join(".var/app/com.discordapp.DiscordPTB/config"));
+        roots.push(h.join(".var/app/dev.vencord.Vesktop/config"));
+        roots.push(h.join(".var/app/io.github.equicord.equibop/config"));
+        roots.push(h.join("snap/discord/current/.config"));
         roots.push(h.join("Library/Application Support"));
     }
     if let Some(x) = crate::paths::env_dir("XDG_CONFIG_HOME") {
@@ -201,16 +238,7 @@ pub fn discord_caches() -> Vec<PathBuf> {
     if let Some(a) = crate::paths::env_dir("APPDATA") {
         roots.push(PathBuf::from(a));
     }
-    let mut out = Vec::new();
-    for r in roots {
-        for flavor in ["discord", "discordcanary", "discordptb"] {
-            let p = r.join(flavor).join("Cache").join("Cache_Data");
-            if p.is_dir() && !out.contains(&p) {
-                out.push(p);
-            }
-        }
-    }
-    out
+    discord_caches_in(&roots)
 }
 
 pub fn unescape_js(s: &str) -> String {
@@ -301,5 +329,34 @@ mod tests {
         assert_eq!(js_key(&head("1/0/https://discord.com/assets/0a1b.js")).as_deref(), Some("0a1b.js"));
         assert_eq!(js_key(&head("1/0/https://discord.com/assets/x.css")), None);
         assert_eq!(js_key(&head("1/0/https://cdn.discordapp.com/avatars/1/a.png")), None);
+    }
+
+    #[test]
+    fn discovers_vesktop_and_other_client_caches_newest_first() {
+        use std::time::{Duration, SystemTime};
+
+        let root = std::env::temp_dir().join(format!("phoenix-cache-clients-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let discord = root.join("discord/Cache/Cache_Data");
+        let vesktop = root.join("vesktop/sessionData/Cache/Cache_Data");
+        let equibop = root.join("equibop/sessionData/Cache/Cache_Data");
+        for dir in [&discord, &vesktop, &equibop] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+
+        let now = SystemTime::now();
+        let write_index = |dir: &Path, age_secs: u64| {
+            let f = std::fs::File::create(dir.join("index")).unwrap();
+            f.set_modified(now - Duration::from_secs(age_secs)).unwrap();
+        };
+        write_index(&discord, 60);
+        write_index(&vesktop, 0);
+        write_index(&equibop, 120);
+
+        let found = discord_caches_in(&[root.clone(), root.clone()]);
+        assert_eq!(found, vec![vesktop, discord, equibop]);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
