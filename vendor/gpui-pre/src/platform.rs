@@ -3471,8 +3471,8 @@ pub(crate) fn decode_static_image_from_decoder(
     Ok(SmallVec::from_elem(Frame::new(data), 1))
 }
 
-const ANIMATION_BYTE_BUDGET: usize = 8 << 20;
-const MAX_CONCURRENT_ANIMATION_DECODES: usize = 2;
+const ANIMATION_BYTE_BUDGET: usize = 16 << 20;
+const MAX_CONCURRENT_ANIMATION_DECODES: usize = 4;
 
 fn animation_decode_gate() -> &'static (std::sync::Mutex<usize>, std::sync::Condvar) {
     static GATE: std::sync::OnceLock<(std::sync::Mutex<usize>, std::sync::Condvar)> =

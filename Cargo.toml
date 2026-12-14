@@ -44,7 +44,7 @@ opt-level = 2
 debug = false
 
 # Local `daily` fork patches over upstream rev 5ca1e8fb:
-# - vendor/gpui-pre/src/platform.rs: ANIMATION_BYTE_BUDGET 96 MiB -> 8 MiB + max 2 concurrent animation decodes
+# - vendor/gpui-pre/src/platform.rs: ANIMATION_BYTE_BUDGET 96 MiB -> 16 MiB + max 4 concurrent animation decodes
 # - vendor/gpui-pre/src/svg_renderer.rs: fit SvgSize::Size in both dimensions and round pixmap dimensions cleanly
 # - vendor/gpui-pre/src/window.rs: ignore missing-window error on early/late appearance callbacks + exact paint_svg ratio
 # - vendor/gpui-pre-linux/src/linux/*: LinuxPlatform::activate (Wayland/X11) + params.focus guard on startup token
