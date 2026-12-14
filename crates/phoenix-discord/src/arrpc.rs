@@ -21,25 +21,25 @@ const DEFAULT_URL: &str = "ws://127.0.0.1:1337";
 const MAX_CACHE: usize = 64;
 const SECONDS_MS_CUTOFF: i64 = 100_000_000_000;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const OP_HANDSHAKE: u32 = 0;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const OP_FRAME: u32 = 1;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const OP_CLOSE: u32 = 2;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const OP_PING: u32 = 3;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const OP_PONG: u32 = 4;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MAX_IPC_FRAME: usize = 256 * 1024;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 static NEXT_IPC_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn watch(inner: &Arc<Inner>) {
     WATCH.call_once(|| {
         let rt = inner.rt.clone();
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if std::env::var_os("PHX_NO_IPC").is_none() {
             let ipc_inner = inner.clone();
             rt.spawn(async move {
@@ -371,7 +371,7 @@ fn ipc_runtime_dir() -> PathBuf {
     PathBuf::from("/tmp")
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn encode_ipc_frame(op: u32, payload: &Value) -> Vec<u8> {
     let body = payload.to_string();
     let len = body.len() as u32;
@@ -382,7 +382,7 @@ pub(crate) fn encode_ipc_frame(op: u32, payload: &Value) -> Vec<u8> {
     buf
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) async fn read_ipc_frame<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Option<(u32, Value)>> {
     use tokio::io::AsyncReadExt as _;
     let mut header = [0u8; 8];
@@ -439,7 +439,7 @@ pub(crate) async fn bind_ipc_listener(dir: &std::path::Path) -> Option<(tokio::n
     None
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn ipc_ready_payload() -> Value {
     json!({
         "cmd": "DISPATCH",
@@ -485,10 +485,63 @@ async fn run_ipc_server(inner: Arc<Inner>) {
 
 #[cfg(unix)]
 pub(crate) async fn handle_ipc_client(inner: Arc<Inner>, stream: tokio::net::UnixStream) {
+    let (reader, writer) = stream.into_split();
+    handle_ipc_stream(inner, reader, writer).await;
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn windows_pipe_name(slot: u8) -> String {
+    format!(r"\\.\pipe\discord-ipc-{slot}")
+}
+
+#[cfg(windows)]
+async fn run_ipc_server(inner: Arc<Inner>) {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let mut chosen = None;
+    for slot in 0..10 {
+        let name = windows_pipe_name(slot);
+        match ServerOptions::new().first_pipe_instance(true).create(&name) {
+            Ok(server) => {
+                chosen = Some((server, name));
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    let Some((mut server, name)) = chosen else {
+        tracing::warn!("discord-ipc: no free Windows named pipe slot");
+        return;
+    };
+    tracing::info!("discord-ipc listening on {name}");
+    loop {
+        if server.connect().await.is_err() {
+            break;
+        }
+        let connected = server;
+        let inner_conn = inner.clone();
+        tokio::spawn(async move {
+            let (reader, writer) = tokio::io::split(connected);
+            handle_ipc_stream(inner_conn, reader, writer).await;
+        });
+        match ServerOptions::new().first_pipe_instance(false).create(&name) {
+            Ok(next) => server = next,
+            Err(e) => {
+                tracing::warn!("discord-ipc named pipe rebind failed: {e}");
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(any(unix, windows))]
+pub(crate) async fn handle_ipc_stream<R, W>(inner: Arc<Inner>, mut reader: R, mut writer: W)
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
     use tokio::io::AsyncWriteExt as _;
     let conn_id = NEXT_IPC_ID.fetch_add(1, Ordering::Relaxed);
     let key = format!("ipc:{conn_id}");
-    let (mut reader, mut writer) = stream.into_split();
     let mut client_id: Option<String> = None;
 
     while let Ok(Some((op, val))) = read_ipc_frame(&mut reader).await {
@@ -750,6 +803,72 @@ mod tests {
             assert!(self_presence::rpc_snapshot().is_empty());
 
             let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn ipc_stream_handles_handshake_ping_activity_and_disconnect() {
+        use tokio::io::AsyncWriteExt as _;
+
+        assert_eq!(windows_pipe_name(0), r"\\.\pipe\discord-ipc-0");
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let inner = Arc::new(Inner {
+                rt: tokio::runtime::Handle::current(),
+                sink: Mutex::new(None),
+                session: Mutex::new(None),
+                mfa_ticket: Mutex::new(None),
+                mfa_instance: Mutex::new(None),
+                mfa_opts: Mutex::new(Default::default()),
+                suspended_token: Mutex::new(None),
+                remote_auth: Mutex::new(None),
+                pre_rest: Mutex::new(None),
+                pre_session_pages: Mutex::new(Vec::new()),
+                store: Arc::new(super::super::store::MemoryStore::default()),
+                saved_token: Mutex::new(None),
+                props: phoenix_api::ClientProperties::default(),
+            });
+            self_presence::clear_rpc_prefix(&inner, "ipc:");
+
+            let (client_stream, server_stream) = tokio::io::duplex(4096);
+            let (server_read, server_write) = tokio::io::split(server_stream);
+            let (mut client_read, mut client_write) = tokio::io::split(client_stream);
+
+            let server_task = tokio::spawn(handle_ipc_stream(inner.clone(), server_read, server_write));
+
+            client_write
+                .write_all(&encode_ipc_frame(OP_HANDSHAKE, &json!({"v": 1, "client_id": "42"})))
+                .await
+                .unwrap();
+            let (op, ready) = read_ipc_frame(&mut client_read).await.unwrap().unwrap();
+            assert_eq!(op, OP_FRAME);
+            assert_eq!(ready["evt"], "READY");
+
+            client_write.write_all(&encode_ipc_frame(OP_PING, &json!({"n": 1}))).await.unwrap();
+            let (op, pong) = read_ipc_frame(&mut client_read).await.unwrap().unwrap();
+            assert_eq!(op, OP_PONG);
+            assert_eq!(pong["n"], 1);
+
+            client_write
+                .write_all(&encode_ipc_frame(
+                    OP_FRAME,
+                    &json!({
+                        "cmd": "SET_ACTIVITY",
+                        "args": { "pid": 1, "activity": { "name": "Cider", "type": 2 } },
+                        "nonce": "w1"
+                    }),
+                ))
+                .await
+                .unwrap();
+            let (_, reply) = read_ipc_frame(&mut client_read).await.unwrap().unwrap();
+            assert_eq!(reply["nonce"], "w1");
+            assert_eq!(self_presence::rpc_snapshot().len(), 1);
+
+            drop(client_write);
+            drop(client_read);
+            server_task.await.unwrap();
+            assert!(self_presence::rpc_snapshot().is_empty());
         });
     }
 }

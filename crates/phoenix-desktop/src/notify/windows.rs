@@ -57,6 +57,8 @@ pub fn avatar_cache_name(url: &str) -> String {
     format!("{:016x}.png", h.finish())
 }
 
+const MAX_AVATAR_FILES: usize = 64;
+
 fn avatar_file(url: &str) -> Option<std::path::PathBuf> {
     let dir = toast_dir().join("toast-avatars");
     let path = dir.join(avatar_cache_name(url));
@@ -67,6 +69,7 @@ fn avatar_file(url: &str) -> Option<std::path::PathBuf> {
     let img = image::load_from_memory(&bytes).ok()?;
     std::fs::create_dir_all(&dir).ok()?;
     img.save_with_format(&path, image::ImageFormat::Png).ok()?;
+    super::prune_avatar_cache(&dir, MAX_AVATAR_FILES);
     Some(path)
 }
 

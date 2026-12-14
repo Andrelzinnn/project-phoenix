@@ -560,6 +560,31 @@ pub fn sync_focus(focused: bool, selected: Option<u64>) {
     }
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn prune_avatar_cache(dir: &std::path::Path, max_files: usize) {
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("png") {
+                return None;
+            }
+            let m = e.metadata().ok()?;
+            m.is_file().then(|| (m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH), p))
+        })
+        .collect();
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by_key(|(mtime, _)| *mtime);
+    let excess = files.len() - max_files;
+    for (_, p) in files.into_iter().take(excess) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 pub fn show(t: Toast) {
     if !LIVE.load(Ordering::Relaxed) {
         return;
@@ -1140,5 +1165,26 @@ mod tests {
         assert!(apply_server_collapse(&mut local, &mut synced, &[9].into_iter().collect()));
         assert_eq!(local, [7, 9].into_iter().collect());
         assert_eq!(synced, [9].into_iter().collect());
+    }
+
+    #[test]
+    fn prunes_oldest_toast_avatars_beyond_cap() {
+        use std::time::{Duration, SystemTime};
+        let dir = std::env::temp_dir().join(format!("phx-toast-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        for (i, name) in ["a.png", "b.png", "c.png", "d.png"].iter().enumerate() {
+            let p = dir.join(name);
+            std::fs::write(&p, b"png").unwrap();
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(base + Duration::from_secs(i as u64)).unwrap();
+        }
+        prune_avatar_cache(&dir, 2);
+        assert!(!dir.join("a.png").exists());
+        assert!(!dir.join("b.png").exists());
+        assert!(dir.join("c.png").exists());
+        assert!(dir.join("d.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

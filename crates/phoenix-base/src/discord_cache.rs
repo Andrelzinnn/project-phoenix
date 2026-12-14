@@ -238,6 +238,9 @@ pub fn discord_caches() -> Vec<PathBuf> {
     if let Some(a) = crate::paths::env_dir("APPDATA") {
         roots.push(PathBuf::from(a));
     }
+    if let Some(l) = crate::paths::env_dir("LOCALAPPDATA") {
+        roots.push(PathBuf::from(l));
+    }
     discord_caches_in(&roots)
 }
 
@@ -358,5 +361,24 @@ mod tests {
         assert_eq!(found, vec![vesktop, discord, equibop]);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discovers_caches_across_roaming_and_local_roots() {
+        let base = std::env::temp_dir().join(format!("phoenix-cache-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let roaming = base.join("Roaming");
+        let local = base.join("Local");
+        let c1 = roaming.join("discord/Cache/Cache_Data");
+        let c2 = local.join("vesktop/sessionData/Cache/Cache_Data");
+        std::fs::create_dir_all(&c1).unwrap();
+        std::fs::create_dir_all(&c2).unwrap();
+        std::fs::File::create(c1.join("index")).unwrap();
+        std::fs::File::create(c2.join("index")).unwrap();
+
+        let found = discord_caches_in(&[roaming, local]);
+        assert!(found.contains(&c1));
+        assert!(found.contains(&c2));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
