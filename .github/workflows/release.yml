@@ -20,6 +20,11 @@ on:
           - auto
           - "true"
           - "false"
+      include_macos:
+        description: "Also build macOS universal artifacts"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -123,6 +128,7 @@ jobs:
   macos:
     name: macOS universal (aarch64 + x86_64)
     needs: [prepare]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.include_macos }}
     runs-on: macos-latest
     env:
       OPUS_NO_PKG_CONFIG: "1"
@@ -165,6 +171,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [prepare, linux, windows, macos]
+    if: ${{ always() && needs.prepare.result == 'success' && needs.linux.result == 'success' && needs.windows.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -193,6 +200,6 @@ jobs:
 
             - **Windows (x86_64)**: extract `discord-phoenix-${{ needs.prepare.outputs.version }}-windows-x86_64.zip` or run the standalone `.exe`.
             - **Linux (x86_64)**: use the `.AppImage`, `.deb` package, or `.tar.gz` archive.
-            - **macOS (Universal — Apple Silicon & Intel)**: open the `.dmg` (or `.app.zip`). Builds are unsigned: right-click → Open, or run `xattr -dr com.apple.quarantine "Discord Phoenix.app"`.
+            - **macOS (Universal — optional)**: when included via manual dispatch, open the `.dmg` (or `.app.zip`). Builds are unsigned: right-click → Open, or run `xattr -dr com.apple.quarantine "Discord Phoenix.app"`.
 
             Verify downloads with `sha256sum -c SHA256SUMS.txt`.
