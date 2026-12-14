@@ -1,5 +1,5 @@
 use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px, svg};
-use phoenix_backend::types::voice::{PING_HISTORY, Quality, VoiceUi};
+use phoenix_backend::types::voice::{PING_FAIR_MAX_MS, PING_GOOD_MAX_MS, PING_HISTORY, Quality, VoiceUi};
 use phoenix_i18n::t;
 use phoenix_theme::{Palette, c, generated::idx, tok, z};
 
@@ -110,8 +110,8 @@ pub fn ping_graph(history: &[u32]) -> impl IntoElement {
         .children((0..n).map(|i| {
             let p = i.checked_sub(off).and_then(|j| history.get(j)).copied();
             let col = match p {
-                Some(p) if p < 150 => Palette::GREEN,
-                Some(p) if p < 400 => Palette::YELLOW,
+                Some(p) if p < PING_GOOD_MAX_MS => Palette::GREEN,
+                Some(p) if p < PING_FAIR_MAX_MS => Palette::YELLOW,
                 Some(_) => Palette::RED,
                 None => Palette::BG_MOD_HOVER,
             };

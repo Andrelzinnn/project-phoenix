@@ -129,6 +129,8 @@ pub enum VoiceControl {
 }
 
 pub const PING_HISTORY: usize = 40;
+pub const PING_GOOD_MAX_MS: u32 = 250;
+pub const PING_FAIR_MAX_MS: u32 = 500;
 
 #[derive(Debug, Clone, Default)]
 pub struct VoiceUi {
@@ -242,11 +244,21 @@ impl VoiceUi {
         self.speaking.contains(&user)
     }
 
+    fn effective_ping(&self) -> Option<u32> {
+        let n = self.ping_history.len().min(3);
+        if n > 0 {
+            let sum: u32 = self.ping_history.iter().rev().take(n).sum();
+            Some(sum / n as u32)
+        } else {
+            self.ping_ms
+        }
+    }
+
     pub fn quality(&self) -> Quality {
-        match self.ping_ms {
+        match self.effective_ping() {
             None => Quality::Unknown,
-            Some(p) if p < 150 => Quality::Good,
-            Some(p) if p < 400 => Quality::Fair,
+            Some(p) if p < PING_GOOD_MAX_MS => Quality::Good,
+            Some(p) if p < PING_FAIR_MAX_MS => Quality::Fair,
             Some(_) => Quality::Bad,
         }
     }
@@ -296,5 +308,33 @@ mod tests {
         assert_eq!(v.average_ping(), Some((10..50).sum::<u32>() / 40));
         v.apply(VoiceUiEvent::Stats(ConnStats { packets_received: 90, packets_lost: 10, ..Default::default() }));
         assert!((v.inbound_loss_pct() - 10.).abs() < 0.01);
+    }
+
+    #[test]
+    fn quality_uses_discord_thresholds_and_smooths_spikes() {
+        let mut v = VoiceUi::default();
+        assert_eq!(v.quality(), Quality::Unknown);
+
+        v.apply(VoiceUiEvent::Ping(180));
+        assert_eq!(v.quality(), Quality::Good);
+
+        let mut smoothed = VoiceUi::default();
+        for p in [40, 45, 300] {
+            smoothed.apply(VoiceUiEvent::Ping(p));
+        }
+        assert_eq!(smoothed.quality(), Quality::Good);
+
+        for p in [260, 280, 300] {
+            smoothed.apply(VoiceUiEvent::Ping(p));
+        }
+        assert_eq!(smoothed.quality(), Quality::Fair);
+
+        for p in [520, 540, 560] {
+            smoothed.apply(VoiceUiEvent::Ping(p));
+        }
+        assert_eq!(smoothed.quality(), Quality::Bad);
+
+        let direct = VoiceUi { ping_ms: Some(180), ..Default::default() };
+        assert_eq!(direct.quality(), Quality::Good);
     }
 }
