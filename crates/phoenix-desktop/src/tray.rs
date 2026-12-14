@@ -593,7 +593,10 @@ mod win {
     }
 
     pub fn update(st: TrayState, cx: &mut App) {
-        let Some(h) = cx.try_global_mut::<Holder>() else { return };
+        if !cx.has_global::<Holder>() {
+            return;
+        }
+        let h = cx.global_mut::<Holder>();
         if h.state == st {
             return;
         }

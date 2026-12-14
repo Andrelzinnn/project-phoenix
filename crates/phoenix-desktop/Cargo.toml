@@ -34,7 +34,7 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "adpcm", "flac", "ogg", "vorbis", "isomp4", "aac"] }
 tracing = "0.1"
 
-[target.'cfg(not(target_os = "linux"))'.dependencies]
+[target.'cfg(not(any(target_os = "linux", windows)))'.dependencies]
 notify-rust = "4.19"
 
 [target.'cfg(windows)'.dependencies]
