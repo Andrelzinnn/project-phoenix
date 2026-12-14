@@ -345,8 +345,17 @@ fn list<H: FriendsHost>(app: &H, tab: FriendsTab, cx: &mut Context<H>) -> impl I
         return empty_state(tab, others, cx).into_any_element();
     }
     let scroll = FRIENDS_SCROLL.with(|h| h.clone());
-    let mut col =
-        div().id("friends-list").size_full().overflow_y_scroll().track_scroll(&scroll).pb(z(8.)).pr(z(16.)).flex().flex_col().node("list", || "friends-list".into());
+    let mut col = div()
+        .id("friends-list")
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .on_scroll(|_, w, _| w.refresh())
+        .pb(z(8.))
+        .pr(z(16.))
+        .flex()
+        .flex_col()
+        .node("list", || "friends-list".into());
     if rows.is_empty() {
         col = col.child(
             div().flex_1().flex().items_center().justify_center().child(
@@ -378,6 +387,16 @@ fn list<H: FriendsHost>(app: &H, tab: FriendsTab, cx: &mut Context<H>) -> impl I
             FriendsTab::All => sections.push((phoenix_i18n::t!("friends.sec_all", n = rows.len()), rows)),
             _ => sections.push((phoenix_i18n::t!("friends.sec_blocked", n = rows.len()), rows)),
         }
+        const OVERSCAN: f32 = 240.;
+        let zoom = phoenix_theme::zoom();
+        let scroll_top = (-f32::from(scroll.offset().y)).max(0.);
+        let viewport_h = f32::from(scroll.bounds().size.height);
+        let viewport_h = if viewport_h > 1. { viewport_h } else { 600. };
+        let vis_min = (scroll_top - OVERSCAN).max(0.);
+        let vis_max = scroll_top + viewport_h + OVERSCAN;
+        let section_h = 50. * zoom;
+        let row_h = 62. * zoom; // 1px divider + 61px friend_row
+        let mut y = 0.0f32;
         for (n, (title, rows)) in sections.into_iter().enumerate() {
             let clear = tab == FriendsTab::Pending && n == 0 && incoming >= 5;
             col = col.child(
@@ -407,9 +426,23 @@ fn list<H: FriendsHost>(app: &H, tab: FriendsTab, cx: &mut Context<H>) -> impl I
                         )
                     }),
             );
+            y += section_h;
+            let mut skipped_h = 0.0f32;
             for r in rows {
-                col = col.child(div().flex_none().h(z(1.)).ml(z(30.)).mr(z(20.)).bg(c(Palette::DIVIDER)));
-                col = col.child(friend_row(app, &r, cx));
+                if y + row_h >= vis_min && y <= vis_max {
+                    if skipped_h > 0. {
+                        col = col.child(div().flex_none().h(px(skipped_h)));
+                        skipped_h = 0.;
+                    }
+                    col = col.child(div().flex_none().h(z(1.)).ml(z(30.)).mr(z(20.)).bg(c(Palette::DIVIDER)));
+                    col = col.child(friend_row(app, &r, cx));
+                } else {
+                    skipped_h += row_h;
+                }
+                y += row_h;
+            }
+            if skipped_h > 0. {
+                col = col.child(div().flex_none().h(px(skipped_h)));
             }
         }
         if others {

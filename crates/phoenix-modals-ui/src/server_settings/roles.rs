@@ -649,7 +649,7 @@ pub fn circle(colors: &RoleColors, size: f32) -> AnyElement {
 fn role_icon(guild: u64, r: &Value, size: f32) -> AnyElement {
     let _ = guild;
     if let Some(h) = r.get("icon").and_then(Value::as_str) {
-        return gpui::img(SharedString::from(format!("https://cdn.discordapp.com/role-icons/{}/{h}.webp?size=48", kit::s(r, "id")))).size(z(size)).flex_none().into_any_element();
+        return phoenix_media::lru::cached(gpui::img(SharedString::from(format!("https://cdn.discordapp.com/role-icons/{}/{h}.webp?size=48", kit::s(r, "id"))))).size(z(size)).flex_none().into_any_element();
     }
     if let Some(e) = r.get("unicode_emoji").and_then(Value::as_str) {
         return phoenix_media::emoji::emoji_element(e, size);
