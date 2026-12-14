@@ -342,16 +342,19 @@ impl Element for HoverLayer {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let ready = self.delay.is_zero()
-            || window.with_element_state(id.unwrap(), |since: Option<Option<Instant>>, _| {
-                let since = since.flatten();
-                (since.is_some_and(|since| since.elapsed() >= self.delay), since)
+            || id.is_some_and(|id| {
+                window.with_element_state(id, |since: Option<Option<Instant>>, _| {
+                    let since = since.flatten();
+                    (since.is_some_and(|since| since.elapsed() >= self.delay), since)
+                })
             });
         if !ready {
             return None;
         }
+        let body = self.body.take()?;
 
         let view_h = f32::from(window.viewport_size().height);
-        let mut element = phoenix_theme::profile_theme::scoped(None, || layer(self.body.take().unwrap(), self.bounds, self.side, view_h));
+        let mut element = phoenix_theme::profile_theme::scoped(None, || layer(body, self.bounds, self.side, view_h));
         element.prepaint_as_root(point(px(0.), px(0.)), AvailableSpace::min_size(), window, cx);
         Some(element)
     }
@@ -367,8 +370,10 @@ impl Element for HoverLayer {
         cx: &mut App,
     ) {
         let hovered = self.hitbox.is_hovered(window);
-        if !self.delay.is_zero() {
-            window.with_element_state(id.unwrap(), |since: Option<Option<Instant>>, window| {
+        if !self.delay.is_zero()
+            && let Some(id) = id
+        {
+            window.with_element_state(id, |since: Option<Option<Instant>>, window| {
                 if hovered && element.is_none() {
                     window.request_animation_frame();
                 }

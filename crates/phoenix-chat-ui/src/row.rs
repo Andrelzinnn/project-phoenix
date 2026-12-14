@@ -380,7 +380,10 @@ pub fn media_image_with(
     let (width, height) = (phoenix_media::device_px(w), phoenix_media::device_px(h));
     let (src, fallbacks) = if animated {
         let mut sources = phoenix_media::gif_image_sources(url, &original, width, height, !still).into_iter();
-        (sources.next().expect("GIF preview source"), sources.collect())
+        match sources.next() {
+            Some(first) => (first, sources.collect()),
+            None => (phoenix_media::resized(url, width, height), Vec::new()),
+        }
     } else {
         (phoenix_media::resized(url, width, height), Vec::new())
     };

@@ -60,6 +60,7 @@ pub struct ModView {
     pub data: Data,
     pub refreshing: bool,
     pub perm_query: Option<gpui::Entity<gpui_component::input::InputState>>,
+    pub _perm_query_sub: Option<gpui::Subscription>,
     pub slide: Option<Slide>,
     seq: u64,
 }
@@ -123,7 +124,7 @@ pub fn update(seq: u64, f: impl FnOnce(&mut Data)) {
 
 pub fn install(guild: Id, user: Id) -> u64 {
     let seq = VIEW.with(|v| v.borrow().as_ref().map_or(0, |m| m.seq) + 1);
-    VIEW.with(|v| *v.borrow_mut() = Some(ModView { guild, user, panel: Panel::Info, data: Data::default(), refreshing: false, perm_query: None, slide: None, seq }));
+    VIEW.with(|v| *v.borrow_mut() = Some(ModView { guild, user, panel: Panel::Info, data: Data::default(), refreshing: false, perm_query: None, _perm_query_sub: None, slide: None, seq }));
     seq
 }
 
@@ -1043,8 +1044,11 @@ pub fn ensure_inputs<H: ModViewHost>(window: &mut gpui::Window, cx: &mut Context
     let need = with(|m| m.panel == Panel::Permissions && m.perm_query.is_none()).unwrap_or(false);
     if need {
         let input = cx.new(|cx| gpui_component::input::InputState::new(window, cx).placeholder(t!("modview.search_permissions")));
-        cx.observe(&input, |_, _, cx| cx.notify()).detach();
-        with(|m| m.perm_query = Some(input));
+        let sub = cx.observe(&input, |_, _, cx| cx.notify());
+        with(|m| {
+            m.perm_query = Some(input);
+            m._perm_query_sub = Some(sub);
+        });
     }
 }
 

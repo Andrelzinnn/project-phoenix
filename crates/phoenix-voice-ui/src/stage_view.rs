@@ -55,7 +55,7 @@ thread_local! {
     static SIDEBAR: Cell<Option<Id>> = const { Cell::new(None) };
     static START_SKIPPED: Cell<Option<Id>> = const { Cell::new(None) };
     static LEAVE_MENU: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
-    static QUERY: std::cell::RefCell<Option<gpui::Entity<InputState>>> = const { std::cell::RefCell::new(None) };
+    static QUERY: std::cell::RefCell<Option<(gpui::Entity<InputState>, gpui::Subscription)>> = const { std::cell::RefCell::new(None) };
 }
 
 pub fn ensure_search<H: StageHost>(window: &mut Window, cx: &mut Context<H>) {
@@ -63,12 +63,12 @@ pub fn ensure_search<H: StageHost>(window: &mut Window, cx: &mut Context<H>) {
         return;
     }
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(phoenix_i18n::t!("stage.search_audience")));
-    cx.observe(&input, |_, _, cx| cx.notify()).detach();
-    QUERY.with(|q| *q.borrow_mut() = Some(input));
+    let sub = cx.observe(&input, |_, _, cx| cx.notify());
+    QUERY.with(|q| *q.borrow_mut() = Some((input, sub)));
 }
 
 pub fn set_query(text: &str, window: &mut Window, cx: &mut App) {
-    if let Some(i) = QUERY.with(|q| q.borrow().clone()) {
+    if let Some(i) = QUERY.with(|q| q.borrow().as_ref().map(|(i, _)| i.clone())) {
         i.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
     }
 }
@@ -78,7 +78,7 @@ pub fn open_sidebar(ch: Id) {
 }
 
 fn query(cx: &App) -> String {
-    QUERY.with(|q| q.borrow().as_ref().map(|i| i.read(cx).value().trim().to_string()).unwrap_or_default())
+    QUERY.with(|q| q.borrow().as_ref().map(|(i, _)| i.read(cx).value().trim().to_string()).unwrap_or_default())
 }
 
 pub fn filter_audience<'a>(query: &str, people: impl IntoIterator<Item = (Id, [&'a str; 3])>) -> Vec<Id> {
@@ -378,7 +378,7 @@ pub fn sidebar<H: StageHost>(app: &H, ch: Id, cx: &mut Context<H>) -> Option<Any
                         .pt(z(20.))
                         .px(z(16.))
                         .when(manage, |d| d.child(requests_toggle(app, ch, cx)))
-                        .when(mods, |d| d.child(QUERY.with(|q| H::stage_search_box(q.borrow().as_ref())))),
+                        .when(mods, |d| d.child(QUERY.with(|q| { let q = q.borrow(); H::stage_search_box(q.as_ref().map(|(i, _)| i)) }))),
                 )
             })
             .child(list)

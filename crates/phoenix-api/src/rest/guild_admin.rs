@@ -12,21 +12,22 @@ pub fn clone_channel_body(src: &Channel, name: &str) -> Value {
         "permission_overwrites": src.permission_overwrites,
         "nsfw": src.nsfw,
     });
-    let o = v.as_object_mut().expect("object");
-    if let Some(t) = &src.topic {
-        o.insert("topic".into(), json!(t));
-    }
-    if let Some(p) = src.parent_id {
-        o.insert("parent_id".into(), json!(p));
-    }
-    if let Some(r) = src.rate_limit_per_user {
-        o.insert("rate_limit_per_user".into(), json!(r));
-    }
-    if let Some(b) = src.bitrate {
-        o.insert("bitrate".into(), json!(b));
-    }
-    if let Some(u) = src.user_limit {
-        o.insert("user_limit".into(), json!(u));
+    if let Some(o) = v.as_object_mut() {
+        if let Some(t) = &src.topic {
+            o.insert("topic".into(), json!(t));
+        }
+        if let Some(p) = src.parent_id {
+            o.insert("parent_id".into(), json!(p));
+        }
+        if let Some(r) = src.rate_limit_per_user {
+            o.insert("rate_limit_per_user".into(), json!(r));
+        }
+        if let Some(b) = src.bitrate {
+            o.insert("bitrate".into(), json!(b));
+        }
+        if let Some(u) = src.user_limit {
+            o.insert("user_limit".into(), json!(u));
+        }
     }
     v
 }

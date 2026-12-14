@@ -344,7 +344,10 @@ mod windows_capture {
                 .front()
                 .is_some_and(|group| now.duration_since(group.start) > Duration::from_secs(121) || total_bytes > MAX_BYTES)
             {
-                total_bytes -= queue.pop_front().unwrap().bytes;
+                let Some(evicted) = queue.pop_front() else {
+                    break;
+                };
+                total_bytes = total_bytes.saturating_sub(evicted.bytes);
             }
         }
     }

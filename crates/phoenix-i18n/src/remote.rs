@@ -230,15 +230,19 @@ fn unescape_js_single_quoted(s: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
             match bytes[i + 1] {
-                b'x' if i + 3 < bytes.len() => {
-                    if let Ok(v) = u16::from_str_radix(&s[i + 2..i + 4], 16) {
+                b'x' => {
+                    if let Some(hex) = s.get(i + 2..i + 4)
+                        && let Ok(v) = u16::from_str_radix(hex, 16)
+                    {
                         units.push(v);
                         i += 4;
                         continue;
                     }
                 }
-                b'u' if i + 5 < bytes.len() => {
-                    if let Ok(v) = u16::from_str_radix(&s[i + 2..i + 6], 16) {
+                b'u' => {
+                    if let Some(hex) = s.get(i + 2..i + 6)
+                        && let Ok(v) = u16::from_str_radix(hex, 16)
+                    {
                         units.push(v);
                         i += 6;
                         continue;
@@ -274,14 +278,22 @@ fn unescape_js_single_quoted(s: &str) -> String {
                     i += 2;
                     continue;
                 }
-                other => {
-                    units.push(other as u16);
-                    i += 2;
+                _ => {
+                    let Some(ch) = s.get(i + 1..).and_then(|rest| rest.chars().next()) else {
+                        break;
+                    };
+                    let mut buf = [0u16; 2];
+                    for u in ch.encode_utf16(&mut buf) {
+                        units.push(*u);
+                    }
+                    i += 1 + ch.len_utf8();
                     continue;
                 }
             }
         }
-        let ch = s[i..].chars().next().unwrap();
+        let Some(ch) = s.get(i..).and_then(|rest| rest.chars().next()) else {
+            break;
+        };
         let mut buf = [0u16; 2];
         for u in ch.encode_utf16(&mut buf) {
             units.push(*u);
@@ -309,5 +321,13 @@ mod tests {
         let bundle = r#"123:"0123456789abcdef",456:"fedcba9876543210";const {createLoader:a}=n(1),b=a({"de":()=>n.e(123),"pt-BR":()=>n.e(456)},"en-US")"#;
         assert_eq!(parse_loader_chunks(bundle, "de"), vec!["0123456789abcdef.js"]);
         assert_eq!(parse_loader_chunks(bundle, "pt-BR"), vec!["fedcba9876543210.js"]);
+    }
+
+    #[test]
+    fn unescapes_malformed_and_multibyte_escapes_without_panicking() {
+        assert_eq!(unescape_js_single_quoted(r"\é"), "é");
+        assert_eq!(unescape_js_single_quoted(r"\xé"), r"\xé");
+        assert_eq!(unescape_js_single_quoted(r"\ué"), r"\ué");
+        assert_eq!(unescape_js_single_quoted("abc\\"), "abc\\");
     }
 }

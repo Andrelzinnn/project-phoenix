@@ -192,7 +192,7 @@ fn handle_key(key: &str, nav: &[Nav], pos: Point<Pixels>, dismiss: &Dismiss, w: 
         Some(Nav::Sub(v, _)) => Some(v),
         _ => None,
     });
-    let in_sub = sub.is_some() && sub_list.is_some();
+    let active_sub = sub.zip(sub_list);
     let root_ok: Vec<bool> = nav.iter().map(|n| !matches!(n, Nav::Skip)).collect();
     if matches!(key, "down" | "up" | "tab" | "home" | "end" | "right" | "left" | "escape" | "enter" | "space") {
         cancel_hover_switch();
@@ -200,9 +200,9 @@ fn handle_key(key: &str, nav: &[Nav], pos: Point<Pixels>, dismiss: &Dismiss, w: 
     match key {
         "down" | "up" | "tab" => {
             let dir = if key == "up" { -1 } else { 1 };
-            if in_sub {
-                let ok: Vec<bool> = sub_list.unwrap().iter().map(Option::is_some).collect();
-                set_hl(1, step(&ok, sub, dir), w);
+            if let Some((sub_ix, list)) = active_sub {
+                let ok: Vec<bool> = list.iter().map(Option::is_some).collect();
+                set_hl(1, step(&ok, Some(sub_ix), dir), w);
             } else {
                 let next = step(&root_ok, root, dir);
                 set_hl(0, next, w);
@@ -211,15 +211,15 @@ fn handle_key(key: &str, nav: &[Nav], pos: Point<Pixels>, dismiss: &Dismiss, w: 
         }
         "home" | "end" => {
             let dir = if key == "home" { 1 } else { -1 };
-            if in_sub {
-                let ok: Vec<bool> = sub_list.unwrap().iter().map(Option::is_some).collect();
+            if let Some((_, list)) = active_sub {
+                let ok: Vec<bool> = list.iter().map(Option::is_some).collect();
                 set_hl(1, step(&ok, None, dir), w);
             } else {
                 set_hl(0, step(&root_ok, None, dir), w);
                 set_open_sub(None, w);
             }
         }
-        "right" if !in_sub => {
+        "right" if active_sub.is_none() => {
             if let Some(r) = root
                 && let Some(Nav::Sub(v, _)) = nav.get(r)
             {
@@ -241,8 +241,8 @@ fn handle_key(key: &str, nav: &[Nav], pos: Point<Pixels>, dismiss: &Dismiss, w: 
             }
         }
         "enter" | "space" => {
-            if in_sub {
-                if let Some(Some(h)) = sub.and_then(|s| sub_list.unwrap().get(s)) {
+            if let Some((sub_ix, list)) = active_sub {
+                if let Some(Some(h)) = list.get(sub_ix) {
                     h(&keyboard_click(pos), w, cx);
                     dismiss(w, cx);
                 }

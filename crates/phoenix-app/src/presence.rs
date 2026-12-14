@@ -14,8 +14,15 @@ pub use phoenix_backend::snowflake_time;
 pub use crate::discord_backend::presence_parse::{s, asset_url, parse_activity, parse_activities, summary, status_str, list_rows, catalog_badge_id, apply_badge_catalog, connection_url, parse_connections, profile_from_api, sku_of, look_skus};
 pub use crate::discord_backend::presence_parse::{iso_to_unix, ranges_for};
 
+fn format_date_in<Tz: chrono::TimeZone>(ts: i64, tz: &Tz) -> SharedString {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|d| crate::i18n::medium_date(d.with_timezone(tz).date_naive()))
+        .unwrap_or_default()
+        .into()
+}
+
 pub fn format_date(ts: i64) -> SharedString {
-    chrono::DateTime::from_timestamp(ts, 0).map(|d| crate::i18n::medium_date(d.with_timezone(&chrono::Local).date_naive())).unwrap_or_default().into()
+    format_date_in(ts, &chrono::Local)
 }
 
 pub struct Popout {
@@ -132,6 +139,8 @@ mod tests {
 
     #[test]
     fn dates() {
-        assert_eq!(format_date(1_420_070_400).as_ref(), "Jan 1, 2015");
+        assert_eq!(format_date_in(1_420_070_400, &chrono::Utc).as_ref(), "Jan 1, 2015");
+        let west_3h = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
+        assert_eq!(format_date_in(1_420_070_400, &west_3h).as_ref(), "Dec 31, 2014");
     }
 }
