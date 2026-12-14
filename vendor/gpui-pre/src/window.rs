@@ -5736,8 +5736,7 @@ impl Window {
                 .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
         };
         let final_bounds = svg_bounds
-            .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
-            .map_size(|size| size.ceil());
+            .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)));
 
         let sprite = MonochromeSprite {
             order: 0,

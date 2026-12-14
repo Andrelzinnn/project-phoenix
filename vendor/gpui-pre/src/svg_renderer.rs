@@ -359,7 +359,8 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
     let svg_size = tree.size();
     let (mut width, mut height) = match size {
         SvgSize::Size(size) => {
-            let scale = i32::from(size.width) as f32 / svg_size.width();
+            let scale = (i32::from(size.width) as f32 / svg_size.width())
+                .min(i32::from(size.height) as f32 / svg_size.height());
             (svg_size.width() * scale, svg_size.height() * scale)
         }
         SvgSize::ExactSize(size) => (i32::from(size.width) as f32, i32::from(size.height) as f32),
@@ -376,13 +377,16 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
     width *= scale;
     height *= scale;
 
-    // Render the SVG to a pixmap with the specified width and height.
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(width as u32, height as u32)
+    // Render the SVG to a pixmap with the specified rounded width and height so
+    // non-square SVGs fit within both dimensions and the scale transform aligns cleanly.
+    let pixmap_width = width.round().max(1.0) as u32;
+    let pixmap_height = height.round().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(pixmap_width, pixmap_height)
         .ok_or(usvg::Error::InvalidSize)?;
 
     let transform = resvg::tiny_skia::Transform::from_scale(
-        width / svg_size.width(),
-        height / svg_size.height(),
+        pixmap_width as f32 / svg_size.width(),
+        pixmap_height as f32 / svg_size.height(),
     );
 
     resvg::render(tree, transform, &mut pixmap.as_mut());
@@ -634,5 +638,27 @@ mod tests {
             "Monospace should map to Lilex, got {:?}",
             face.families
         );
+    }
+
+    #[test]
+    fn rasterize_tree_fits_both_width_and_height_without_truncation() -> Result<()> {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let box_40 = Size::new(DevicePixels(40), DevicePixels(40));
+
+        let tall = renderer
+            .parse_svg(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 24"><rect width="12" height="24" fill="black"/></svg>"##)?;
+        let tall_pix = rasterize_tree(&tall.0, SvgSize::Size(box_40))?;
+        assert_eq!((tall_pix.width(), tall_pix.height()), (20, 40));
+
+        let wide = renderer
+            .parse_svg(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 12"><rect width="24" height="12" fill="black"/></svg>"##)?;
+        let wide_pix = rasterize_tree(&wide.0, SvgSize::Size(box_40))?;
+        assert_eq!((wide_pix.width(), wide_pix.height()), (40, 20));
+
+        let square = renderer
+            .parse_svg(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="black"/></svg>"##)?;
+        let square_pix = rasterize_tree(&square.0, SvgSize::Size(box_40))?;
+        assert_eq!((square_pix.width(), square_pix.height()), (40, 40));
+        Ok(())
     }
 }

@@ -232,7 +232,7 @@ pub fn message_menu<H: crate::favorites::ReactionPickerHost>(app: &H, m: MenuSta
             items.push(MenuItem::action(t!("msg.reply"), Some(Icon::Reply.path()), move |_, w, cx| ee.update(cx, |a, cx| a.menu_reply(id, w, cx))));
         }
         if forwardable {
-            items.push(item(t!("msg.forward"), Some(phoenix_theme::icons::path("chat/forwarded")), act(&e, move |a, cx| a.open_forward(ch, id, cx))));
+            items.push(item(t!("msg.forward"), Some(Icon::Forward.path()), act(&e, move |a, cx| a.open_forward(ch, id, cx))));
         }
         if threadable {
             let ee = e.clone();
