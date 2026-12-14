@@ -25,6 +25,22 @@ const GAP: f32 = 12.;
 const COL_GAP: f32 = 11.;
 const PAD: f32 = 12.;
 const TILE_H: f32 = 110.;
+const OVERSCAN: f32 = 240.;
+const DEFAULT_VIEWPORT_H: f32 = 520.;
+
+fn visible_range(scroll_top: f32, viewport_h: f32) -> (f32, f32) {
+    let top = scroll_top.max(0.);
+    let vh = if viewport_h > 1. { viewport_h } else { DEFAULT_VIEWPORT_H };
+    ((top - OVERSCAN).max(0.), top + vh + OVERSCAN)
+}
+
+fn is_visible(y: f32, h: f32, vis_min: f32, vis_max: f32) -> bool {
+    y + h >= vis_min && y <= vis_max
+}
+
+fn reset_scroll() {
+    scrollbar::handle("gif-scroll").set_offset(gpui::point(px(0.), px(0.)));
+}
 
 pub fn load_home<H: AppHost>(app: &mut H, cx: &mut Context<H>) {
     let g = &mut cx.global_mut::<GifState>();
@@ -56,6 +72,7 @@ pub fn search_debounced<H: AppHost>(_app: &mut H, q: String, cx: &mut Context<H>
         g.shown = None;
         g.results.clear();
         g.loading = false;
+        reset_scroll();
         return;
     }
     cx.spawn(async move |this, cx| {
@@ -70,6 +87,7 @@ pub fn search_debounced<H: AppHost>(_app: &mut H, q: String, cx: &mut Context<H>
 }
 
 pub fn run<H: AppHost>(app: &mut H, q: String, cx: &mut Context<H>) {
+    reset_scroll();
     let g = &mut cx.global_mut::<GifState>();
     g.seq += 1;
     let seq = g.seq;
@@ -104,6 +122,7 @@ pub fn col_width(picker_w: f32) -> f32 {
 }
 
 pub fn show_favorites(favs: Vec<GifItem>, cx: &mut App) {
+    reset_scroll();
     let g = cx.global_mut::<GifState>();
     g.seq += 1;
     g.loading = false;
@@ -135,24 +154,32 @@ pub struct GifBody {
 pub fn render_body(props: GifBody, cx: &App) -> AnyElement {
     let g = cx.global::<GifState>();
     let GifBody { typed, favs, picker, col_w, on_event, favorite } = props;
+    let scroll = scrollbar::handle("gif-scroll");
+    let scroll_top = (-f32::from(scroll.offset().y)).max(0.);
+    let viewport_h = f32::from(scroll.bounds().size.height);
+    let (vis_min, vis_max) = visible_range(scroll_top, viewport_h);
     let content: AnyElement = if g.shown.is_none() && !typed {
         let Some(home) = g.home.clone() else {
             return empty_state(if g.home_loading { phoenix_i18n::t!("picker.loading_gifs") } else { phoenix_i18n::t!("picker.gifs_unavailable") });
         };
         let (fe, te) = (on_event.clone(), on_event.clone());
+        let top_visible = is_visible(PAD, TILE_H, vis_min, vis_max);
         let mut tiles: Vec<AnyElement> = vec![
-            tile(("gif-favorites", 0), phoenix_i18n::t!("picker.favorites"), favorite_tile_preview(&favs, picker), col_w, true, None)
+            tile(("gif-favorites", 0), phoenix_i18n::t!("picker.favorites"), top_visible.then(|| favorite_tile_preview(&favs, picker)).flatten(), col_w, true, None)
                 .on_click(move |_, w, cx| fe(GifEvent::Favorites, w, cx))
                 .into_any_element(),
-            tile(("gif-trending", 0), phoenix_i18n::t!("picker.trending"), home.trending_preview.clone(), col_w, false, Some("picker/trending"))
+            tile(("gif-trending", 0), phoenix_i18n::t!("picker.trending"), top_visible.then(|| home.trending_preview.clone()).flatten(), col_w, false, Some("picker/trending"))
                 .on_click(move |_, w, cx| te(GifEvent::Trending, w, cx))
                 .into_any_element(),
         ];
         for (i, cat) in home.categories.iter().enumerate() {
+            let row = (i + 2) / 2;
+            let y = PAD + row as f32 * (TILE_H + GAP);
+            let preview = is_visible(y, TILE_H, vis_min, vis_max).then(|| cat.preview.clone()).filter(|u| !u.is_empty());
             let name = cat.name.clone();
             let e = on_event.clone();
             tiles.push(
-                tile(("gif-cat", i), cat.name.clone(), Some(cat.preview.clone()), col_w, false, None)
+                tile(("gif-cat", i), cat.name.clone(), preview, col_w, false, None)
                     .on_click(move |_, w, cx| e(GifEvent::Category(name.clone()), w, cx))
                     .into_any_element(),
             );
@@ -168,7 +195,9 @@ pub fn render_body(props: GifBody, cx: &App) -> AnyElement {
             let h = if gif.width > 0 { col_w * gif.height as f32 / gif.width as f32 } else { col_w * 0.75 };
             let h = h.clamp(60., 400.);
             let k = if cols[0].0 <= cols[1].0 { 0 } else { 1 };
+            let y = PAD + cols[k].0;
             cols[k].0 += h + GAP;
+            let visible = is_visible(y, h, vis_min, vis_max);
             let item = gif.clone();
             let fav_group: SharedString = format!("gif-fav-pick-{i}").into();
             let e = on_event.clone();
@@ -186,14 +215,16 @@ pub fn render_body(props: GifBody, cx: &App) -> AnyElement {
                     .cursor_pointer()
                     .hover(|s| s.border_2().border_color(c(tok(idx::BORDER_FOCUS))))
                     .on_click(move |_, w, cx| e(GifEvent::Pick(item.clone()), w, cx))
-                    .child({
-                        let mut im = img(gif.preview.clone());
-                        if let Some(cache) = phoenix_media::lru::chat() {
-                            im = im.image_cache(&cache);
-                        }
-                        im.id(phoenix_media::anim_id(&gif.preview)).size_full().rounded(px(5.)).object_fit(ObjectFit::Cover)
+                    .when(visible && !gif.preview.is_empty(), |d| {
+                        d.child({
+                            let mut im = img(gif.preview.clone());
+                            if let Some(cache) = phoenix_media::lru::chat() {
+                                im = im.image_cache(&cache);
+                            }
+                            im.id(phoenix_media::anim_id(&gif.preview)).size_full().rounded(px(5.)).object_fit(ObjectFit::Cover)
+                        })
                     })
-                    .child(favorite(i, gif, fav_group, cx))
+                    .when(visible, |d| d.child(favorite(i, gif, fav_group, cx)))
                     .into_any_element(),
             );
         }
@@ -209,7 +240,7 @@ pub fn render_body(props: GifBody, cx: &App) -> AnyElement {
         .size_full()
         .bg(c(tok(idx::BACKGROUND_BASE_LOWER)))
         .tag(|| "gif-grid".into())
-        .child(div().id("gif-scroll").size_full().overflow_y_scroll().track_scroll(&scrollbar::handle("gif-scroll")).p(px(PAD)).child(content))
+        .child(div().id("gif-scroll").size_full().overflow_y_scroll().track_scroll(&scroll).on_scroll(|_, w, _| w.refresh()).p(px(PAD)).child(content))
         .children(scrollbar::bar_for("gif-scroll", Bar::ThinFade))
         .into_any_element()
 }
@@ -245,7 +276,7 @@ fn tile(id: (&'static str, usize), name: SharedString, preview: Option<SharedStr
         .bg(c(tok(idx::BACKGROUND_MOD_SUBTLE)))
         .when(phoenix_theme::high_contrast(), hc_outline)
         .cursor_pointer()
-        .when_some(preview, |d, u| {
+        .when_some(preview.filter(|u| !u.is_empty()), |d, u| {
             let mut im = img(u.clone());
             if let Some(cache) = phoenix_media::lru::chat() {
                 im = im.image_cache(&cache);
@@ -323,5 +354,23 @@ mod tests {
         assert!(!agent_scope::allows(&Method::POST, &path(1507838362562859119), Some(&body)));
         assert!(!agent_scope::allows(&Method::POST, &path(agent_scope::VOICE), Some(&body)));
         assert!(phoenix_api::trap::refusal(&Method::POST, &path(1507838362562859119), Some(&body)).is_some());
+    }
+
+    #[test]
+    fn visible_window_uses_overscan_and_fallback_height() {
+        assert_eq!(visible_range(0., 0.), (0., DEFAULT_VIEWPORT_H + OVERSCAN));
+        assert_eq!(visible_range(-50., 1.), (0., DEFAULT_VIEWPORT_H + OVERSCAN));
+        assert_eq!(visible_range(100., 400.), (0., 400. + 100. + OVERSCAN));
+        assert_eq!(visible_range(500., 400.), (500. - OVERSCAN, 500. + 400. + OVERSCAN));
+    }
+
+    #[test]
+    fn visibility_check_culls_items_outside_window() {
+        let (min, max) = (260., 1140.);
+        assert!(!is_visible(0., 200., min, max));
+        assert!(is_visible(100., 160., min, max));
+        assert!(is_visible(500., 120., min, max));
+        assert!(is_visible(1140., 80., min, max));
+        assert!(!is_visible(1141., 80., min, max));
     }
 }

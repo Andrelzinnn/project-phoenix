@@ -15,6 +15,24 @@ const CELL: f32 = 98.;
 const COLS: usize = 4;
 const COL_GAP: f32 = 13.;
 const ROW_GAP: f32 = 12.;
+const HEADER_H: f32 = 32.;
+const SECTION_PB: f32 = 12.;
+const OVERSCAN: f32 = 240.;
+const DEFAULT_VIEWPORT_H: f32 = 440.;
+
+fn visible_range(scroll_top: f32, viewport_h: f32) -> (f32, f32) {
+    let top = scroll_top.max(0.);
+    let vh = if viewport_h > 1. { viewport_h } else { DEFAULT_VIEWPORT_H };
+    ((top - OVERSCAN).max(0.), top + vh + OVERSCAN)
+}
+
+fn is_visible(y: f32, h: f32, vis_min: f32, vis_max: f32) -> bool {
+    y + h >= vis_min && y <= vis_max
+}
+
+fn section_height(sticker_count: usize) -> f32 {
+    HEADER_H + sticker_count.div_ceil(COLS) as f32 * (CELL + ROW_GAP) + SECTION_PB
+}
 
 pub fn load_packs<H: PickerHost>(app: &mut H, cx: &mut Context<H>) {
     let s = &mut cx.global_mut::<Pickers>().stickers;
@@ -133,9 +151,19 @@ pub fn render_body<H: PickerHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
     let insp_id = inspected.as_ref().map(|(d, _)| d.id);
 
     let scroll = scrollbar::handle("sticker-scroll");
-    let mut body = div().id("sticker-scroll").track_scroll(&scroll).size_full().overflow_y_scroll().pl(px(8.));
+    let total_h: f32 = sections.iter().map(|s| section_height(s.2.len())).sum();
+    let viewport_h = f32::from(scroll.bounds().size.height);
+    let eff_vh = if viewport_h > 1. { viewport_h } else { DEFAULT_VIEWPORT_H };
+    let max_scroll = (total_h - eff_vh).max(0.);
+    let scroll_top = (-f32::from(scroll.offset().y)).clamp(0., max_scroll);
+    let (vis_min, vis_max) = visible_range(scroll_top, viewport_h);
+
+    let mut body = div().id("sticker-scroll").track_scroll(&scroll).on_scroll(|_, w, _| w.refresh()).size_full().overflow_y_scroll().pl(px(8.));
     let mut rail = grid::rail();
+    let mut y = 0.0_f32;
     for (si, (title, gicon, st, locked)) in sections.iter().enumerate() {
+        let section_y = y;
+        y += HEADER_H;
         let is_frequent = has_frequent && si == 0;
         let clock = |size: f32| gpui::svg().path(phoenix_theme::icons::path("picker/clock")).size(px(size)).flex_none();
         let lead = if is_frequent {
@@ -147,15 +175,23 @@ pub fn render_body<H: PickerHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
             })
         };
         body = body.child(section_header(lead, title.clone()).ml(px(-8.)));
-        let mut sec = div().flex().flex_col().pb(px(12.));
+        let mut sec = div().flex().flex_col().pb(px(SECTION_PB));
         for chunk in st.chunks(COLS) {
-            let row = div()
-                .flex()
-                .gap(px(COL_GAP))
-                .mb(px(ROW_GAP))
-                .children(chunk.iter().map(|s| cell::<H>(s, title.clone(), Some(s.id) == insp_id, *locked)));
+            let row_y = y;
+            y += CELL + ROW_GAP;
+            let row = if is_visible(row_y, CELL, vis_min, vis_max) {
+                div()
+                    .h(px(CELL))
+                    .flex()
+                    .gap(px(COL_GAP))
+                    .mb(px(ROW_GAP))
+                    .children(chunk.iter().map(|s| cell::<H>(s, title.clone(), Some(s.id) == insp_id, *locked)))
+            } else {
+                div().h(px(CELL)).mb(px(ROW_GAP))
+            };
             sec = sec.child(row);
         }
+        y += SECTION_PB;
         body = body.child(sec);
         let content: AnyElement = match gicon {
             _ if is_frequent => clock(24.)
@@ -168,7 +204,7 @@ pub fn render_body<H: PickerHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
         rail = rail.child(
             grid::rail_item(("sticker-section", si), gicon.is_some(), si == 0, 8.)
                 .on_click(move |_, w, cx| {
-                    sh.scroll_to_item(si * 2);
+                    sh.set_offset(gpui::point(px(0.), px(-section_y.min(max_scroll))));
                     with_host::<H>(cx, w, |_, _, cx| cx.notify());
                 })
                 .child(content),
@@ -212,5 +248,17 @@ mod tests {
         assert!(matches(&s, "wump"));
         assert!(matches(&s, "hell"));
         assert!(!matches(&s, "cat"));
+    }
+
+    #[test]
+    fn visible_window_and_section_heights_accumulate_rows() {
+        assert_eq!(visible_range(0., 0.), (0., DEFAULT_VIEWPORT_H + OVERSCAN));
+        assert_eq!(visible_range(400., 440.), (400. - OVERSCAN, 400. + 440. + OVERSCAN));
+        assert_eq!(section_height(0), HEADER_H + SECTION_PB);
+        assert_eq!(section_height(1), HEADER_H + (CELL + ROW_GAP) + SECTION_PB);
+        assert_eq!(section_height(4), HEADER_H + (CELL + ROW_GAP) + SECTION_PB);
+        assert_eq!(section_height(5), HEADER_H + 2. * (CELL + ROW_GAP) + SECTION_PB);
+        assert!(is_visible(100., CELL, 180., 600.));
+        assert!(!is_visible(0., CELL, 180., 600.));
     }
 }

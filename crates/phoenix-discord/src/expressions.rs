@@ -84,13 +84,31 @@ pub(super) async fn sticker_packs(s: Arc<Session>) -> Result<Vec<StickerPackData
         .collect())
 }
 
+fn is_video_url(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("webm"))
+}
+
+fn gif_preview_url(src: &str) -> gpui::SharedString {
+    if phoenix_media::is_animated(src) {
+        src.to_owned().into()
+    } else if let Some(u) = phoenix_media::gifv_animated(src, 200.) {
+        u
+    } else if is_video_url(src) {
+        let poster = phoenix_media::video_poster(src, 240, 110);
+        if poster.as_ref() != src { poster } else { gpui::SharedString::default() }
+    } else {
+        src.to_owned().into()
+    }
+}
+
 fn gif(g: &Gif) -> GifItem {
     let preview = if phoenix_media::is_animated(&g.src) {
         g.src.clone().into()
     } else if !g.gif_src.is_empty() {
         g.gif_src.clone().into()
     } else {
-        phoenix_media::gifv_animated(&g.src, 200.).unwrap_or_else(|| g.src.clone().into())
+        gif_preview_url(&g.src)
     };
     GifItem { url: g.url.clone().into(), preview, width: g.width, height: g.height }
 }
@@ -105,7 +123,7 @@ pub(super) async fn gif_trending(s: Arc<Session>) -> Result<GifHome, BackendErro
         categories: t
             .categories
             .iter()
-            .map(|c| GifCategoryTile { name: c.name.clone().into(), preview: c.src.clone().into() })
+            .map(|c| GifCategoryTile { name: c.name.clone().into(), preview: gif_preview_url(&c.src) })
             .collect(),
     })
 }
@@ -247,7 +265,7 @@ fn search_thread(c: &phoenix_api::models::Channel) -> Option<phoenix_model::Chan
 
 #[cfg(test)]
 mod tests {
-    use super::{sticker_message, usable};
+    use super::{gif_preview_url, sticker_message, usable};
     use phoenix_api::models::Snowflake;
     use phoenix_model::Id;
 
@@ -278,5 +296,40 @@ mod tests {
         assert_eq!(r2.message_id, Some(Snowflake(77)));
         assert_eq!(r2.guild_id, None);
         assert_eq!(silent.allowed_mentions.as_ref().unwrap()["replied_user"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn gif_category_preview_converts_videos_and_suppresses_raw_video_urls() {
+        assert_eq!(
+            gif_preview_url("https://media.tenor.com/abcdefAAAPo/cat.mp4").as_ref(),
+            "https://media.tenor.com/abcdefAAAAM/cat.gif"
+        );
+        assert_eq!(
+            gif_preview_url("https://images-ext-1.discordapp.net/external/h/https/media.tenor.com/abcdefAAAPo/cat.mp4").as_ref(),
+            "https://media.tenor.com/abcdefAAAAM/cat.gif"
+        );
+        assert_eq!(
+            gif_preview_url("https://media.tenor.com/abcdefAAAAM/cat.gif").as_ref(),
+            "https://media.tenor.com/abcdefAAAAM/cat.gif"
+        );
+        assert_eq!(
+            gif_preview_url("https://images-ext-1.discordapp.net/external/y/https/static.klipy.com/a.webp?animated=true").as_ref(),
+            "https://images-ext-1.discordapp.net/external/y/https/static.klipy.com/a.webp?animated=true"
+        );
+        assert_eq!(
+            gif_preview_url("https://media.giphy.com/media/abc123/giphy.mp4").as_ref(),
+            "https://media.giphy.com/media/abc123/200w.webp"
+        );
+        assert_eq!(
+            gif_preview_url("https://static.klipy.com/ii/k/4f/0f/x.webp").as_ref(),
+            "https://static.klipy.com/ii/k/4f/0f/x.webp"
+        );
+        assert_eq!(
+            gif_preview_url("https://images-ext-1.discordapp.net/external/z/https/static.klipy.com/ii/k/4f/0f/y.mp4").as_ref(),
+            "https://images-ext-1.discordapp.net/external/z/https/static.klipy.com/ii/k/4f/0f/y.mp4?width=240&height=110&format=webp"
+        );
+        assert_eq!(gif_preview_url("https://static.klipy.com/ii/k/4f/0f/y.mp4").as_ref(), "");
+        assert_eq!(gif_preview_url("https://cdn.example.com/clip.webm?v=1").as_ref(), "");
+        assert_eq!(gif_preview_url("https://cdn.example.com/static.png").as_ref(), "https://cdn.example.com/static.png");
     }
 }
