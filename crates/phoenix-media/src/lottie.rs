@@ -6,6 +6,7 @@ use serde_json::Value;
 const MAX_FPS: f64 = 30.;
 const MAX_FRAMES: usize = 180;
 const MAX_ANIMS: usize = 8;
+const MAX_STILLS: usize = 48;
 
 pub fn url(id: u64) -> SharedString {
     format!("https://cdn.discordapp.com/stickers/{id}.json").into()
@@ -658,15 +659,32 @@ enum State {
 
 #[derive(Default)]
 struct Store {
-    anims: HashMap<SharedString, (State, Instant)>,
+    anims: HashMap<SharedString, (State, Instant, bool)>,
 }
 
 impl Global for Store {}
 
+fn evict_if_full(anims: &mut HashMap<SharedString, (State, Instant, bool)>, still: bool) -> Option<Arc<RenderImage>> {
+    let cap = if still { MAX_STILLS } else { MAX_ANIMS };
+    let count = anims.values().filter(|(_, _, entry_still)| *entry_still == still).count();
+    if count < cap {
+        return None;
+    }
+    let old = anims
+        .iter()
+        .filter(|(_, (st, _, entry_still))| *entry_still == still && !matches!(st, State::Loading))
+        .min_by_key(|(_, (_, t, _))| *t)
+        .map(|(k, _)| k.clone())?;
+    match anims.remove(&old) {
+        Some((State::Ready(img), _, _)) => Some(img),
+        _ => None,
+    }
+}
+
 fn load(url: &SharedString, px: u32, still: bool, cx: &mut App) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
     let key: SharedString = format!("{px}:{still}:{url}").into();
     let s = cx.default_global::<Store>();
-    if let Some((st, used)) = s.anims.get_mut(&key) {
+    if let Some((st, used, _)) = s.anims.get_mut(&key) {
         *used = Instant::now();
         return match st {
             State::Loading => None,
@@ -674,17 +692,8 @@ fn load(url: &SharedString, px: u32, still: bool, cx: &mut App) -> Option<Result
             State::Failed => Some(Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!("lottie sticker failed"))))),
         };
     }
-    let evicted = if s.anims.len() >= MAX_ANIMS
-        && let Some(old) = s.anims.iter().filter(|(_, (st, _))| !matches!(st, State::Loading)).min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone())
-    {
-        match s.anims.remove(&old) {
-            Some((State::Ready(img), _)) => Some(img),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    s.anims.insert(key.clone(), (State::Loading, Instant::now()));
+    let evicted = evict_if_full(&mut s.anims, still);
+    s.anims.insert(key.clone(), (State::Loading, Instant::now(), still));
     if let Some(img) = evicted {
         cx.drop_image(img, None);
     }
@@ -716,7 +725,7 @@ fn load(url: &SharedString, px: u32, still: bool, cx: &mut App) -> Option<Result
 fn load_bytes(name: &SharedString, bytes: &Arc<Vec<u8>>, px: u32, still: bool, cx: &mut App) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
     let key: SharedString = format!("{px}:{still}:bytes:{name}").into();
     let s = cx.default_global::<Store>();
-    if let Some((st, used)) = s.anims.get_mut(&key) {
+    if let Some((st, used, _)) = s.anims.get_mut(&key) {
         *used = Instant::now();
         return match st {
             State::Loading => None,
@@ -724,17 +733,8 @@ fn load_bytes(name: &SharedString, bytes: &Arc<Vec<u8>>, px: u32, still: bool, c
             State::Failed => Some(Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!("lottie sticker failed"))))),
         };
     }
-    let evicted = if s.anims.len() >= MAX_ANIMS
-        && let Some(old) = s.anims.iter().filter(|(_, (st, _))| !matches!(st, State::Loading)).min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone())
-    {
-        match s.anims.remove(&old) {
-            Some((State::Ready(img), _)) => Some(img),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    s.anims.insert(key.clone(), (State::Loading, Instant::now()));
+    let evicted = evict_if_full(&mut s.anims, still);
+    s.anims.insert(key.clone(), (State::Loading, Instant::now(), still));
     if let Some(img) = evicted {
         cx.drop_image(img, None);
     }
@@ -875,5 +875,33 @@ mod tests {
         assert!(svg.contains(r##"fill="#ff0000""##), "{svg}");
         assert!(svg.contains("a10.00 10.00"), "{svg}");
         assert_eq!(timeline(&root), (0., 2., 30, 33));
+    }
+
+    #[test]
+    fn still_thumbnails_evict_separately_from_animated_lotties() {
+        let mut anims = HashMap::new();
+        let base = Instant::now();
+        for i in 0..MAX_ANIMS {
+            anims.insert(SharedString::from(format!("anim-{i}")), (State::Failed, base + std::time::Duration::from_millis(i as u64), false));
+        }
+        for i in 0..(MAX_STILLS - 1) {
+            anims.insert(SharedString::from(format!("still-{i}")), (State::Failed, base + std::time::Duration::from_millis((100 + i) as u64), true));
+        }
+
+        // Still pool is below MAX_STILLS, so adding a thumbnail must not evict stills or anims.
+        assert!(evict_if_full(&mut anims, true).is_none());
+        assert_eq!(anims.len(), MAX_ANIMS + MAX_STILLS - 1);
+
+        // Adding another animated Lottie evicts the oldest animated entry, keeping all stills intact.
+        assert!(evict_if_full(&mut anims, false).is_none());
+        assert!(!anims.contains_key("anim-0"));
+        assert!(anims.contains_key("still-0"));
+        assert_eq!(anims.values().filter(|(_, _, s)| *s).count(), MAX_STILLS - 1);
+
+        // Once stills reach MAX_STILLS, adding one evicts the oldest still only.
+        anims.insert(SharedString::from("still-last"), (State::Failed, base + std::time::Duration::from_millis(500), true));
+        assert!(evict_if_full(&mut anims, true).is_none());
+        assert!(!anims.contains_key("still-0"));
+        assert!(anims.contains_key("anim-1"));
     }
 }

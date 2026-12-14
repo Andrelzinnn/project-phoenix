@@ -90,13 +90,25 @@ fn is_video_url(url: &str) -> bool {
 }
 
 fn gif_preview_url(src: &str) -> gpui::SharedString {
+    let normalized;
+    let src = if let Some(rest) = src.strip_prefix("//") {
+        normalized = format!("https://{rest}");
+        normalized.as_str()
+    } else {
+        src
+    };
     if phoenix_media::is_animated(src) {
         src.to_owned().into()
     } else if let Some(u) = phoenix_media::gifv_animated(src, 200.) {
         u
     } else if is_video_url(src) {
         let poster = phoenix_media::video_poster(src, 240, 110);
-        if poster.as_ref() != src { poster } else { gpui::SharedString::default() }
+        if poster.as_ref() != src {
+            poster
+        } else {
+            tracing::debug!(src = %src, "dropped unconvertible video gif preview");
+            gpui::SharedString::default()
+        }
     } else {
         src.to_owned().into()
     }
@@ -105,10 +117,17 @@ fn gif_preview_url(src: &str) -> gpui::SharedString {
 fn gif(g: &Gif) -> GifItem {
     let preview = if phoenix_media::is_animated(&g.src) {
         g.src.clone().into()
-    } else if !g.gif_src.is_empty() {
+    } else if !g.gif_src.is_empty() && !is_video_url(&g.gif_src) {
         g.gif_src.clone().into()
     } else {
-        gif_preview_url(&g.src)
+        let p = gif_preview_url(&g.src);
+        if !p.is_empty() {
+            p
+        } else if !g.preview.is_empty() {
+            gif_preview_url(&g.preview)
+        } else {
+            gpui::SharedString::default()
+        }
     };
     GifItem { url: g.url.clone().into(), preview, width: g.width, height: g.height }
 }
@@ -131,16 +150,38 @@ pub(super) async fn gif_trending(s: Arc<Session>) -> Result<GifHome, BackendErro
 pub(super) async fn frecency(s: Arc<Session>) -> Result<phoenix_backend::types::pickers::Frecency, BackendError> {
     let (f, order) = s.rest.get_frecency_settings_ordered().await.map_err(api_err)?;
     let now = chrono::Utc::now().timestamp_millis();
+    let now_s = now / 1000;
+    let raw_favs = f.favorite_gifs();
+    let stale_urls: Vec<String> = raw_favs
+        .iter()
+        .map(|(_, g)| g.src.as_str())
+        .filter(|u| {
+            (u.starts_with("https://cdn.discordapp.com/attachments/") || u.starts_with("https://media.discordapp.net/attachments/"))
+                && phoenix_media::attachment_link_stale(u, now_s)
+        })
+        .map(str::to_owned)
+        .collect();
+    let mut refreshed = std::collections::HashMap::new();
+    for chunk in stale_urls.chunks(50) {
+        let refs: Vec<&str> = chunk.iter().map(String::as_str).collect();
+        if let Ok(list) = s.rest.refresh_attachment_urls(&refs).await {
+            for r in list {
+                refreshed.insert(r.original, r.refreshed);
+            }
+        }
+    }
     Ok(phoenix_backend::types::pickers::Frecency {
         emojis: f.emojis_ranked_at(&order, now).into_iter().map(Into::into).collect(),
         reactions: f.reactions_ranked_at(&order, now).into_iter().map(Into::into).collect(),
         favorite_emojis: f.favorite_emoji_keys().into_iter().map(Into::into).collect(),
         favorite_stickers: f.favorite_sticker_ids(),
         stickers: f.stickers_ranked_at(&order, now).into_iter().map(Id).collect(),
-        favorite_gifs: f
-            .favorite_gifs()
+        favorite_gifs: raw_favs
             .into_iter()
-            .map(|(url, g)| GifItem { url: url.into(), preview: phoenix_api::rest::frecency::favorite_gif_preview(&g.src).into(), width: g.width, height: g.height })
+            .map(|(url, g)| {
+                let src = refreshed.get(&g.src).map(String::as_str).unwrap_or(&g.src);
+                GifItem { url: url.into(), preview: gif_preview_url(src), width: g.width, height: g.height }
+            })
             .collect(),
         applications: f.applications_ranked(),
         favorite_sounds: f.favorite_sounds(),
@@ -265,8 +306,8 @@ fn search_thread(c: &phoenix_api::models::Channel) -> Option<phoenix_model::Chan
 
 #[cfg(test)]
 mod tests {
-    use super::{gif_preview_url, sticker_message, usable};
-    use phoenix_api::models::Snowflake;
+    use super::{gif, gif_preview_url, sticker_message, usable};
+    use phoenix_api::{models::Snowflake, rest::search::Gif};
     use phoenix_model::Id;
 
     #[test]
@@ -331,5 +372,28 @@ mod tests {
         assert_eq!(gif_preview_url("https://static.klipy.com/ii/k/4f/0f/y.mp4").as_ref(), "");
         assert_eq!(gif_preview_url("https://cdn.example.com/clip.webm?v=1").as_ref(), "");
         assert_eq!(gif_preview_url("https://cdn.example.com/static.png").as_ref(), "https://cdn.example.com/static.png");
+        assert_eq!(
+            gif_preview_url("//media.tenor.com/abcdefAAAPo/cat.mp4").as_ref(),
+            "https://media.tenor.com/abcdefAAAAM/cat.gif"
+        );
+        assert_eq!(
+            gif_preview_url("https://media1.tenor.com/m/abcdefAAAPo/cat.mp4").as_ref(),
+            "https://media.tenor.com/abcdefAAAAM/cat.gif"
+        );
+        assert_eq!(
+            gif_preview_url("https://cdn.discordapp.com/attachments/1/2/clip.mp4?ex=1&is=2&hm=3").as_ref(),
+            "https://media.discordapp.net/attachments/1/2/clip.mp4?ex=1&is=2&hm=3&width=240&height=110&format=webp"
+        );
+
+        let fallback_gif = gif(&Gif {
+            url: "https://klipy.com/gifs/cat".into(),
+            src: "https://static.klipy.com/ii/k/4f/0f/y.mp4".into(),
+            gif_src: String::new(),
+            preview: "https://static.klipy.com/ii/k/4f/0f/y.webp".into(),
+            width: 200,
+            height: 150,
+            ..Default::default()
+        });
+        assert_eq!(fallback_gif.preview.as_ref(), "https://static.klipy.com/ii/k/4f/0f/y.webp");
     }
 }

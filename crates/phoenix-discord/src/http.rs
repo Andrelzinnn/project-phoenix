@@ -9,6 +9,8 @@ const ALLOWED_HOSTS: &[&str] = &[
     "cdn.jsdelivr.net",
     "static.klipy.com",
     "media.tenor.com",
+    "media1.tenor.com",
+    "c.tenor.com",
     "media.giphy.com",
     "i.scdn.co",
 ];
@@ -78,6 +80,15 @@ impl HttpClient for CdnHttpClient {
                 let status = resp.status().as_u16();
                 let headers: Vec<(String, Vec<u8>)> =
                     resp.headers().iter().map(|(k, v)| (k.as_str().to_owned(), v.as_bytes().to_vec())).collect();
+                if (200..300).contains(&status)
+                    && let Some((_, ct)) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                    && let Ok(ct) = std::str::from_utf8(ct)
+                {
+                    let ct_lower = ct.trim().to_ascii_lowercase();
+                    if ct_lower.starts_with("video/") || ct_lower.starts_with("text/html") || ct_lower.starts_with("image/avif") {
+                        tracing::warn!(url = %url, content_type = %ct, "non-decodable media response");
+                    }
+                }
                 let body = resp.bytes().await?;
                 Ok::<_, reqwest::Error>((status, headers, body))
             });
@@ -103,6 +114,8 @@ mod tests {
         assert!(!host_allowed("http://cdn.discordapp.com/x.png"));
         assert!(!host_allowed("https://evil.example/x.png"));
         assert!(host_allowed("https://static.klipy.com/ii/abc/80/03/X.gif"));
+        assert!(host_allowed("https://media1.tenor.com/m/abc/cat.gif"));
+        assert!(host_allowed("https://c.tenor.com/abc/cat.gif"));
         assert!(!host_allowed("https://cdn.discordapp.com.evil.example/x.png"));
         assert!(host_allowed("https://i.scdn.co/image/ab67616d0000b2739e1cfc756886ac782e363d79"));
     }
