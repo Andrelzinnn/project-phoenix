@@ -7,8 +7,16 @@ use phoenix_app::{assets::Assets, backend::Backend, discord_backend::DiscordBack
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+unsafe extern "C" {
+    fn mi_collect(force: bool);
+}
+
 fn main() {
     phoenix_app::perf::start();
+    phoenix_app::memory::set_allocator_trim(|| {
+        // SAFETY: mi_collect is thread-safe and reclaims unused mimalloc heap and arena pages.
+        unsafe { mi_collect(true) }
+    });
     phoenix_app::logging::init();
     let restarted = phoenix_desktop::updater::wait_for_restarted_instance();
     phoenix_app::hwaccel::apply_at_startup();

@@ -4,6 +4,18 @@ use std::time::{Duration, Instant};
 const SETTLE: Duration = Duration::from_secs(2);
 const PERIOD: Duration = Duration::from_secs(90);
 
+static ALLOCATOR_TRIM: OnceLock<fn()> = OnceLock::new();
+
+pub fn set_allocator_trim(f: fn()) {
+    let _ = ALLOCATOR_TRIM.set(f);
+}
+
+pub fn trim_current_thread() {
+    if let Some(f) = ALLOCATOR_TRIM.get() {
+        f();
+    }
+}
+
 struct Trimmer {
     due: Mutex<Option<Instant>>,
     wake: Condvar,
@@ -57,8 +69,13 @@ fn run() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn trim() {
+    trim_current_thread();
+    os_trim();
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn os_trim() {
     // SAFETY: malloc_trim only returns free heap pages to the kernel.
     unsafe {
         libc::malloc_trim(0);
@@ -86,4 +103,26 @@ pub fn map_file(_: &std::path::Path) -> Option<&'static [u8]> {
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn trim() {}
+fn os_trim() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static HOOK_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn test_hook() {
+        HOOK_CALLS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn allocator_trim_hook_runs_on_trim_current_thread_and_trim() {
+        HOOK_CALLS.store(0, Ordering::Relaxed);
+        set_allocator_trim(test_hook);
+        trim_current_thread();
+        assert_eq!(HOOK_CALLS.load(Ordering::Relaxed), 1);
+        trim();
+        assert_eq!(HOOK_CALLS.load(Ordering::Relaxed), 2);
+    }
+}

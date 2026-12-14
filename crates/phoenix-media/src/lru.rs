@@ -352,12 +352,14 @@ impl LruImageCache {
 
     fn evict(&mut self, protected: u64, window: &mut Window, cx: &mut App) {
         self.last_sweep = Instant::now();
+        let mut freed = false;
         let mut entries: Vec<Candidate> = Vec::with_capacity(self.items.len());
         let fresh = frame().saturating_sub(KEEP_FRAMES);
         self.retired.retain(|(img, at)| {
             let keep = *at >= fresh;
             if !keep {
                 cx.drop_image(img.clone(), Some(window));
+                freed = true;
             }
             keep
         });
@@ -371,12 +373,14 @@ impl LruImageCache {
                 && let Some(Ok(img)) = e.item.take().as_ref().and_then(ImageCacheItem::get)
             {
                 cx.drop_image(img, Some(window));
+                freed = true;
             } else if settle
                 && e.still.is_none()
                 && let Some(Ok(img)) = e.item.as_ref().and_then(ImageCacheItem::get)
                 && let Some(still) = still_of(&img)
             {
                 cx.drop_image(img, Some(window));
+                freed = true;
                 e.item = None;
                 e.bytes = Some(bytes_of(&still));
                 e.still = Some(still);
@@ -394,9 +398,10 @@ impl LruImageCache {
             READY.with_borrow_mut(|r| r.remove(&k));
             if let Some(mut e) = self.items.remove(&k) {
                 e.release(Some(&mut *window), cx);
+                freed = true;
             }
         }
-        self.cool(&mut entries, window, cx);
+        freed |= self.cool(&mut entries, window, cx);
         if self.items.len() > MAX_FAILED_ITEMS {
             self.items.retain(|k, e| {
                 *k == protected
@@ -407,9 +412,14 @@ impl LruImageCache {
                     || !matches!(e.item.as_ref().and_then(ImageCacheItem::get), Some(Err(_)))
             });
         }
+        if freed {
+            phoenix_base::memory::trim_current_thread();
+            phoenix_base::memory::release_soon();
+        }
     }
 
-    fn cool(&mut self, entries: &mut [Candidate], window: &mut Window, cx: &mut App) {
+    fn cool(&mut self, entries: &mut [Candidate], window: &mut Window, cx: &mut App) -> bool {
+        let mut freed = false;
         entries.sort_unstable_by_key(|c| std::cmp::Reverse((c.frame, c.key)));
         let mut hot = 0u64;
         let current = CONTEXT.get();
@@ -429,6 +439,7 @@ impl LruImageCache {
             }
             if e.cold.is_some() {
                 e.release(Some(&mut *window), cx);
+                freed = true;
             } else if e.coolable && !e.packing && img.frame_count() == 1 && c.bytes <= COLD_MAX_IMAGE_BYTES {
                 e.packing = true;
                 let (this, key) = (self.this.clone(), c.key);
@@ -440,6 +451,7 @@ impl LruImageCache {
                 .detach();
             }
         }
+        freed
     }
 
     fn packed(&mut self, key: u64, img: &Arc<RenderImage>, cold: Option<Cold>, cx: &mut App) {
@@ -459,6 +471,7 @@ impl LruImageCache {
         let off = e.off_screen();
         if settles(e.context, CONTEXT.get(), off, img, 2) && (off || e.frame < fresh) && e.used.elapsed() >= KEEP_FOR {
             e.release(None, cx);
+            phoenix_base::memory::release_soon();
         }
     }
 }
