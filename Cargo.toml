@@ -14,6 +14,11 @@ panic = "abort"
 strip = true
 opt-level = 3
 
+[profile.daily]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
 [profile.bench]
 inherits = "release"
 lto = "thin"
