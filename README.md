@@ -48,7 +48,7 @@ missing features and performance rather than pixel-level differences. The parity
 tables in [`docs/parity/`](docs/parity) track about 1,950 checked items.
 
 <p align="center">
-  <a href="docs/PROGRESS.md"><img src="https://img.shields.io/badge/weighted%20real%20score-85%25-2ea043" alt="Weighted real score: 85%"></a>
+  <a href="docs/PROGRESS.md"><img src="https://img.shields.io/badge/weighted%20real%20score-87%25-2ea043" alt="Weighted real score: 87%"></a>
 </p>
 
 <p align="center">
