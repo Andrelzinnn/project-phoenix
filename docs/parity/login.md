@@ -18,10 +18,10 @@ from the CDN, never committed: artwork `d8680b1c1576ecc8.svg` (1440×900, `xMinY
 | Labels | `body-md/medium` 16/20 `text-strong`, sentence case (no more uppercase), `*` in `text-feedback-critical` ml 4, mb 8 | same, `^upper` removed from the mappings | ✅ |
 | Inputs | e-mail 44 high (`input_b-mzk1`: 16 px text, padding-inline 10), password 40 high (`md_0PLWhS` = `--control-input-height-md`, `input_0PLWhS` padding-inline 12, `hasTrailing` end padding 4) with an eye button 32 (icon 16, `EyeIcon` / `EyeSlashIcon`); bg `input-background-default`, 1 px `input-border-default`, radius 8, hover `input-border-hover`, focus `input-border-active` + 2 px inset outline | same; the gpui `Input` no longer adds its own 12 px padding and 14 px text (30/11: the text sat 24 px from the edge, user report), the eye toggles the mask | ✅ |
 | Field error | under the control, gap 4: `CircleErrorIcon` xs + `body-xs/normal` `text-feedback-critical`; error colors on the field | same (`login`/`email` and `password` keys, 988dfc04) | ✅ |
-| Forgot / button / footer | link 14/18 `text-link` mt 4 mb 20; primary button 40 high, radius 8, 1 px `rgba(255,255,255,.08)`, 16/20 medium, mb 8; « Need an account? » 14/16 `text-muted` + link, mt 4 | same | ✅ |
+| Forgot / button / footer | link 14/18 `text-link` mt 4 mb 20; primary button 40 high, radius 8, 1 px `rgba(255,255,255,.08)`, 16/20 medium, mb 8; « Need an account? » 14/16 `text-muted` + link, mt 4 | same (`login-forgot` and `addacct-forgot` open `https://discord.com/login` in the browser) | ✅ |
 | Token login | not in the client | Phoenix link kept under the footer | ➖ Phoenix only |
 | QR box | `qrCodeContainer` 176×176 white, radius 4, padding 8, mb 32; QR level M, 37 modules on 160 px, no quiet zone, `image-rendering: pixelated`; logo 50×50 centered | same; level M (was L), modules painted on 160 px (was floored cells and a 28 px app icon on a white tile) | ✅ |
-| QR text | 24/32 semibold `text-strong` « Se connecter avec un code QR » (2 lines in 240); `body-md/normal` with bold « application mobile Discord »; « Ou connecte-toi avec une clé d'accès » 14/18 link in a padding-8 stack | same (`Qq+A6i ^bold`, `/kpMDt`) | ✅ (passkey click does nothing: WebAuthn ❌, see below) |
+| QR text | 24/32 semibold `text-strong` « Se connecter avec un code QR » (2 lines in 240); `body-md/normal` with bold « application mobile Discord »; « Ou connecte-toi avec une clé d'accès » 14/18 link in a padding-8 stack | same (`Qq+A6i ^bold`, `/kpMDt`) | ✅ (clicking `qr-passkey` shows `login.passkey_unavailable`; WebAuthn ❌, see below) |
 | Loading | `INITIALIZING`: wandering cubes inside the white box | same (`spinner::spinner`) | ✅ |
 | Failure / expiry | no error state: socket close, timeout or failure go back to `INITIALIZING` and reconnect with backoff 1.5 s → 30 s; mobile cancel reconnects at once | same: `Unavailable` shows the spinner and retries (`next_backoff`); the raw error text and « Retry » are gone | ✅ |
 | Scanned | `PENDING_TICKET`: avatar 120 (mobile online status), « Regarde ton téléphone ! », « Connexion en tant que {username} », « Ce n'est pas moi, recommencer » `brand-500` mt 16 | avatar 120 from the decrypted user record (default avatar when none), texts and start over | ✅ mobile online status at 120 (24×36 icon in a rounded cut-out, `members::mobile_avatar_at`, client `status: ONLINE, isMobile: true`) |
@@ -49,7 +49,7 @@ everything is checked against a local HTTP server (phoenix-api tests) and the Mo
 | Focus | input focused when its slide is ready | `auth::sync` focuses on slide change | ✅ (no slide animation) |
 | Back | header close button → `LOGIN_RESET` (back to the e-mail form, new QR) | `auth::go_back`, `Backend::reset_mfa` | ✅ |
 | Errors | `e.body?.message ?? e.message` under the field: « Invalid two-factor code » (60008), expired ticket (60006, server text), rate limit, captcha via the HTTP layer | `account::mfa_err`: server message; 429 and captcha as for the password login; otherwise « An error occurred. Please try again. » | ✅ (captcha: Phoenix cannot show hCaptcha, explicit message) |
-| Security key | slide with « Authenticate with a passkey or security key »; `navigator.credentials.get` with the challenge, then `/auth/mfa/webauthn` | slide and button shown; click shows « An error occurred. Please try again. » (client text for an API failure) | ❌ WebAuthn (CTAP2/FIDO over hidraw, or a platform authenticator) not implemented |
+| Security key | slide with « Authenticate with a passkey or security key »; `navigator.credentials.get` with the challenge, then `/auth/mfa/webauthn` | slide and button shown; click shows `login.passkey_unavailable` (« Passkey sign-in isn't supported here yet. Use your email and password or QR code. ») | ❌ WebAuthn (CTAP2/FIDO over hidraw, or a platform authenticator) not implemented |
 | QR login | no MFA (the phone already authenticated) | unchanged; QR socket closed while the MFA box is shown and reopened after « back », like the client unmount | ✅ |
 
 ## Visual values
@@ -101,8 +101,7 @@ helper `extractCaptchaPropsFromResponse`):
   shows next to each field. ✅ Phoenix now reads those per field (`ApiErrorBody::field_error`, `login_err`), red
   label + `--border-feedback-critical` border (`.inputError_rN1Ls3`), and only falls back to the message when there is
   no field error.
-- Logged-out requests carry `X-Fingerprint` from `GET /experiments` (`fingerprint` field). ✅ `ensure_fingerprint`
-  before password and QR login.
+- Logged-out requests carry `X-Fingerprint` from `GET /experiments` (`fingerprint` field). ✅ `Inner::unauth_rest()` fetches and reuses the same `X-Fingerprint` across the entire pre-session flow (`/auth/login`, MFA, phone 70007, suspended Safety Hub, and QR remote auth), clearing it on session start, `reset_mfa`, or `logout`.
 - Captcha: any `400` with `captcha_key` is answered by the client with the hCaptcha modal
   (`captcha_service`, `captcha_sitekey`, `captcha_session_id`, `captcha_rqdata`, `captcha_rqtoken`,
   `should_serve_invisible`), then the same request is replayed with `X-Captcha-Key`, `X-Captcha-Rqtoken`,
@@ -175,7 +174,7 @@ the CDN. No real login: checked with phoenix-api tests on a local HTTP server, t
 
 | Point | Client | Phoenix | State |
 |---|---|---|---|
-| Trigger | any login (password, MFA, passkey) error whose body has `suspended_user_token` → `LOGIN_SUSPENDED_USER`, checked before the error code | `login_err`, `keep_suspended` (token kept in memory only) | ✅ |
+| Trigger | any login (password, MFA, passkey) error whose body has `suspended_user_token` → `LOGIN_SUSPENDED_USER`, checked before the error code | `login_err`, `keep_suspended` (token kept in memory only), and `submit_mfa` routing `e.account_status()` via `LoginHost::enter_account_status` (mock `suspended-mfa@phoenix.demo`, test `suspended_account_behind_mfa_opens_the_safety_hub`) | ✅ |
 | Page | `container_urGCPP` (`--background-base-low`, column, centered, top padding = title bar) with the nagbar then `pageContainer_urGCPP` (max 740, padding 64 40 80, gap 32, scroll) | `suspended_page` | ✅ |
 | Nagbar | `$T` DANGER: `MG+Bzb` (body-md, `text-overlay-light`) + « Learn More » (`9JceHN`) to `support.discord.com/hc/articles/18210965981847`; hidden when the age check is `VERIFIED` | same, no close button | ✅ (age-check states not built, see below) |
 | Standing | `37380` card: avatar 80 in the 92 circle (no current user, so the default avatar), « Your account is suspended », health bar | `settings::nested::standing_card` shared with Settings › Account Standing | ✅ |
@@ -240,7 +239,7 @@ calls `switchAccountToken`, which only then dispatches `LOGOUT {isSwitchingAccou
 | Item | Client | Phoenix | State |
 | --- | --- | --- | --- |
 | Header modal sm, blue wash, graphic, title, subtitle | 198725 / 772707 | `phoenix_captcha::modal` (`header_wash::wash` with `EXPRESSIVE_GRADIENT_BLUE_*`) | ✅ (02/12) |
-| hCaptcha widget inside the modal | iframe in the modal | Windows and macOS with `--features captcha-webview`: transparent wry child webview with the same modal (`/embed` page) | ✅ code, ❌ not built by the Linux integrator |
+| hCaptcha widget inside the modal | iframe in the modal | Windows and macOS with `--features captcha-webview`: transparent wry child webview with the same modal (`/embed` page), locked to the embed URL and hCaptcha widget hosts (`allow_navigation`); `LocalPage::wait` serves connections concurrently and `SOLVE_GATE` serializes overlapping prompts | ✅ code, ❌ not built by the Linux integrator |
 | Linux | same | native modal; the widget slot opens the challenge in the browser (wry needs WebKitGTK and X11 for child views; GPUI has no GTK widget tree) | ❌ (browser) |
 | Escape closes | `LAYER_POP_ESCAPE_KEY` | backdrop click and × only in the native modal; Escape in the webview page | ❌ native Escape |
 
@@ -295,6 +294,18 @@ Read in `vanilla-register.json` and `vanilla-register-dob-open.json` (computed s
 - Month list `selectDropdown_vWC4bk`: width of the field, 4 above it, border `border-subtle`, radius 8, shadow
   `0 2px 8px rgba(0,0,0,.16)`, list padding 4; rows `listBoxItem_b5PEJH` 40 high with content padding 3 4 3 8, 120 wide
   in the 136 scroller (`scrollbarGutterStable` keeps 16 on the right). Phoenix had padding 12 on both sides, no gutter and no shadow.
+
+## Login audit hardening (15/12)
+
+Landed in `d2be47e` and `08a1987`:
+
+- **Suspended MFA routing & clean UI errors:** `submit_mfa` routes `e.account_status()` through `LoginHost::enter_account_status`, and login/MFA/switch-account flows display `BackendError::user_message()` so internal error sentinels never leak on screen (test `suspended_account_behind_mfa_opens_the_safety_hub`).
+- **401 / 4004 keyring cleanup:** `api_err` and pre-READY Gateway close `4004` return `BackendError::unauthorized`, which `restore_session` and `switch_account` use via `e.is_unauthorized()` to clear revoked tokens regardless of the server's localized error text (tests `unauthorized_errors_strip_marker_in_user_message`, `unauthorized_401_is_marked_regardless_of_message`).
+- **Pre-session fingerprint & platform hint:** `Inner::unauth_rest()` preserves the pre-session `X-Fingerprint` from `/auth/login` through MFA, phone 70007, Safety Hub, and QR remote auth; `ClientProperties::sec_ch_ua_platform()` derives `sec-ch-ua-platform` from `props.os`.
+- **Logout revocation & teardown:** `DiscordBackend::logout()` calls `s.science.shutdown()`, `s.gateway.shutdown()`, and `RestClient::logout()` (`POST /auth/logout` with `{"provider": null, "voip_provider": null}`, 3 s timeout); `switch_account()` shuts down `science` without revoking the previous account's saved token (test `logout_posts_to_auth_logout_and_accepts_204`).
+- **Credential zeroization & cleanup:** `Secret` zeroizes its buffer on `Drop` (`zeroize`), `apply_ready()` triggers `clear_fields` and resets `reveal_password` on normal login too, `add_account::sync` clears and re-masks `login.token`, and `saved_accounts::save_to` writes atomically via `.part` + `rename` with mode `0o600` on Unix (tests `normal_login_clears_credentials_from_input_states`, `save_to_writes_atomically_without_leaving_temp_file`).
+- **Captcha & offline restore resilience:** `phoenix_api::captcha::LocalPage` handles concurrent connections (`JoinSet` + `Semaphore(16)`) with `431`/`413` header/body caps (test `idle_preconnect_socket_does_not_block_captcha_solve`), `phoenix_captcha::solver()` serializes concurrent prompts via `SOLVE_GATE`, `web.rs` enforces `allow_navigation`, and `restore_session` bounds offline retries (`RESTORE_OFFLINE_RETRIES = 4`) and cancels via `restore_gen` if `login` or `logout` starts.
+- **Forgot & passkey links:** `login-forgot` and `addacct-forgot` open `https://discord.com/login`, and `qr-passkey` / WebAuthn MFA surface `login.passkey_unavailable`.
 
 ## Captures still needed (2026-12-09)
 

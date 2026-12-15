@@ -6,7 +6,7 @@ Measured on 2026-11-29 against the official Linux desktop client (stable 1.0.171
 
 - Base URL: `https://discord.com/api/v9` (`GLOBAL_ENV.API_VERSION` is 9). Phoenix used v10 before.
 - Header order seen by CDP for a GET: `sec-ch-ua-platform`, `Authorization`, `Referer`, `X-Debug-Options`, `Accept-Language`, `sec-ch-ua`, `sec-ch-ua-mobile`, `X-Discord-Timezone`, `X-Super-Properties`, `X-Discord-Locale`, `User-Agent`; POST adds `Content-Type`, PUT on some routes adds `X-Context-Properties`. Chromium then adds `accept: */*`, `origin` on non-GET, `priority: u=1, i`, `sec-fetch-dest: empty`, `sec-fetch-mode: cors`, `sec-fetch-site: same-origin`, and the cookie header. Everything goes over HTTP/2, so names are lowercase on the wire.
-- `sec-ch-ua`: `"Not?A_Brand";v="24", "Chromium";v="<chrome major>"`; `sec-ch-ua-platform`: `"Linux"`; `sec-ch-ua-mobile`: `?0`.
+- `sec-ch-ua`: `"Not?A_Brand";v="24", "Chromium";v="<chrome major>"`; `sec-ch-ua-platform`: derived from `ClientProperties::sec_ch_ua_platform()` (`"Linux"` / `"Windows"` / `"macOS"`); `sec-ch-ua-mobile`: `?0`.
 - `User-Agent`: `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) discord/<client_version> Chrome/<chrome> Electron/<electron> Safari/537.36`.
 - `X-Debug-Options: bugReporterEnabled`, `X-Discord-Locale: <app locale>`, `X-Discord-Timezone: <IANA zone>`.
 - `Accept-Language`: Chromium's list, e.g. `fr,fr-FR;q=0.9,fr-FR;q=0.8`. Phoenix sends `fr,fr-FR;q=0.9`; the duplicated tail comes from Chromium's accept-languages pref and is not reproduced.
