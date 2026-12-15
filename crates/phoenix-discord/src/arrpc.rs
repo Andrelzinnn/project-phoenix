@@ -731,6 +731,7 @@ mod tests {
                 pre_session_pages: Mutex::new(Vec::new()),
                 store: Arc::new(super::super::store::MemoryStore::default()),
                 saved_token: Mutex::new(None),
+                restore_gen: std::sync::atomic::AtomicU64::new(0),
                 props: phoenix_api::ClientProperties::default(),
             });
 
@@ -829,6 +830,7 @@ mod tests {
                 pre_session_pages: Mutex::new(Vec::new()),
                 store: Arc::new(super::super::store::MemoryStore::default()),
                 saved_token: Mutex::new(None),
+                restore_gen: std::sync::atomic::AtomicU64::new(0),
                 props: phoenix_api::ClientProperties::default(),
             });
             self_presence::clear_rpc_prefix(&inner, "ipc:");

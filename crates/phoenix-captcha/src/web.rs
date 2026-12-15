@@ -10,7 +10,14 @@ fn bounds(window: &Window) -> wry::Rect {
 
 impl View {
     pub fn open(window: &Window, url: &str) -> Option<Self> {
-        let view = wry::WebViewBuilder::new().with_url(url).with_transparent(true).with_focused(true).with_bounds(bounds(window)).build_as_child(window);
+        let allowed = url.to_owned();
+        let view = wry::WebViewBuilder::new()
+            .with_url(url)
+            .with_transparent(true)
+            .with_focused(true)
+            .with_bounds(bounds(window))
+            .with_navigation_handler(move |target| crate::allow_navigation(&allowed, &target))
+            .build_as_child(window);
         match view {
             Ok(v) => Some(Self(v)),
             Err(e) => {

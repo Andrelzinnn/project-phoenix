@@ -192,7 +192,7 @@ pub fn go_back<H: LoginHost>(app: &mut H, cx: &mut Context<H>) {
 }
 
 pub fn webauthn<H: LoginHost>(app: &mut H, cx: &mut Context<H>) {
-    app.login_ui_mut().mfa.error = Some(phoenix_i18n::t!("login_mfa.error_generic"));
+    app.login_ui_mut().mfa.error = Some(phoenix_i18n::t!("login.passkey_unavailable"));
     cx.notify();
 }
 

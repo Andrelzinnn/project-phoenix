@@ -237,7 +237,13 @@ pub fn render<H: LoginHost>(app: &H, window: &mut Window, cx: &mut Context<H>) -
                     .child(field(&app.login().password, 40., 12., err_password.is_some(), Some(reveal), window, cx).tag(|| "login-password".into()))
                     .children(error_line(err_password)),
             )
-            .child(div().mt(z(4.)).mb(z(20.)).flex().child(text_link("login-forgot", phoenix_i18n::t!("login.forgot")).tag(|| "login-forgot".into())))
+            .child(
+                div().mt(z(4.)).mb(z(20.)).flex().child(
+                    text_link("login-forgot", phoenix_i18n::t!("login.forgot"))
+                        .tag(|| "login-forgot".into())
+                        .on_click(|_, _, cx| cx.open_url("https://discord.com/login")),
+                ),
+            )
     };
     let submit = div()
         .id("login-btn")
@@ -391,7 +397,16 @@ pub fn qr_panel<H: LoginHost>(app: &H, cx: &mut Context<H>) -> impl IntoElement 
             col.child(qr_box(inner))
                 .child(qr_heading(phoenix_i18n::t!("login.qr_title")))
                 .child(qr_body(phoenix_i18n::t!("login.qr_hint")))
-                .child(div().p(z(8.)).flex().justify_center().child(text_link("qr-passkey", phoenix_i18n::t!("login.passkey")).tag(|| "qr-passkey".into())))
+                .child(
+                    div().p(z(8.)).flex().justify_center().child(
+                        text_link("qr-passkey", phoenix_i18n::t!("login.passkey"))
+                            .tag(|| "qr-passkey".into())
+                            .on_click(cx.listener(|a, _, _, cx| {
+                                a.login_mut().error = Some(phoenix_i18n::t!("login.passkey_unavailable"));
+                                cx.notify();
+                            })),
+                    ),
+                )
         }
     }
 }

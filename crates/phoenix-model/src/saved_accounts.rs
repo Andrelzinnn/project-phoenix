@@ -62,15 +62,34 @@ pub fn load() -> Vec<SavedAccount> {
     phoenix_base::paths::config_file(FILE).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(|v| parse(&v)).unwrap_or_default()
 }
 
+pub fn save_to(p: &std::path::Path, list: &[SavedAccount]) {
+    use std::io::Write;
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = p.with_extension("part");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let ok = opts
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(to_json(list).to_string().as_bytes()))
+        .is_ok();
+    if !(ok && std::fs::rename(&tmp, p).is_ok()) {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 pub fn save(list: &[SavedAccount]) {
     if phoenix_base::paths::is_sandboxed() {
         return;
     }
     let Some(p) = phoenix_base::paths::config_file(FILE) else { return };
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(p, to_json(list).to_string());
+    save_to(&p, list);
 }
 
 pub fn remember(acct: SavedAccount) {
@@ -126,5 +145,19 @@ mod tests {
         a.global_name = Some("Nom".into());
         assert_eq!(a.display_name(), "Nom");
         assert!(matches!(a.avatar_ref(), crate::ImageRef::Default(_)));
+    }
+
+    #[test]
+    fn save_to_writes_atomically_without_leaving_temp_file() {
+        let dir = std::env::temp_dir().join(format!("phoenix-saved-accounts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("accounts.json");
+        let list = vec![acct(42)];
+        save_to(&path, &list);
+        assert!(path.is_file());
+        assert!(!path.with_extension("part").exists());
+        let parsed = parse(&serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap());
+        assert_eq!(parsed, list);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

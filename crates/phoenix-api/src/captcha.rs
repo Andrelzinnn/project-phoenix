@@ -12,6 +12,8 @@ use crate::rest::CaptchaSolution;
 pub const HCAPTCHA_SCRIPT: &str = "https://js.hcaptcha.com/1/api.js?render=explicit&onload=phxLoad&recaptchacompat=off";
 const SOLVE_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_BODY: usize = 64 * 1024;
+const MAX_HEADERS: usize = 64;
+const MAX_CONNS: usize = 16;
 pub const MAX_SOLVES: u32 = 3;
 
 static GLOBAL: parking_lot::RwLock<Option<Solver>> = parking_lot::RwLock::new(None);
@@ -139,60 +141,78 @@ enum Outcome {
     Continue,
 }
 
-async fn handle(stream: TcpStream, html: &str, embed_html: &str, nonce: &str) -> std::io::Result<Outcome> {
+struct PageState {
+    nonce: String,
+    html: String,
+    embed_html: String,
+}
+
+async fn write_response(stream: &mut TcpStream, status: &str, ctype: &str, body: &str) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {status}\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body.as_bytes()).await?;
+    let _ = stream.shutdown().await;
+    Ok(())
+}
+
+async fn handle(stream: TcpStream, state: Arc<PageState>) -> std::io::Result<Outcome> {
     let mut reader = BufReader::new(stream);
     let mut request = String::new();
     reader.read_line(&mut request).await?;
     let mut len = 0usize;
+    let mut headers = 0usize;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).await? == 0 || line == "\r\n" || line == "\n" {
             break;
         }
+        headers += 1;
+        if headers > MAX_HEADERS {
+            write_response(reader.get_mut(), "431 Request Header Fields Too Large", "text/plain", "").await?;
+            return Ok(Outcome::Continue);
+        }
         if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
             len = v.trim().parse().unwrap_or(0);
         }
     }
-    let mut payload = vec![0; len.min(MAX_BODY)];
+    if len > MAX_BODY {
+        write_response(reader.get_mut(), "413 Payload Too Large", "text/plain", "").await?;
+        return Ok(Outcome::Continue);
+    }
+    let mut payload = vec![0; len];
     reader.read_exact(&mut payload).await?;
     let mut parts = request.split_whitespace();
     let method = parts.next().unwrap_or_default().to_owned();
     let path = parts.next().unwrap_or_default().to_owned();
-    let base = format!("/{nonce}");
+    let base = format!("/{}", state.nonce);
     let base_slash = format!("{base}/");
     let solved = format!("{base}/solved");
     let cancel = format!("{base}/cancel");
     let embed = format!("{base}/embed");
     let (status, ctype, body, outcome) = match (method.as_str(), path.as_str()) {
-        ("GET", p) if p == base || p == base_slash => ("200 OK", "text/html; charset=utf-8", html.to_owned(), Outcome::Continue),
-        ("GET", p) if p == embed => ("200 OK", "text/html; charset=utf-8", embed_html.to_owned(), Outcome::Continue),
-        ("POST", p) if p == solved && len <= MAX_BODY => {
+        ("GET", p) if p == base || p == base_slash => ("200 OK", "text/html; charset=utf-8", state.html.as_str(), Outcome::Continue),
+        ("GET", p) if p == embed => ("200 OK", "text/html; charset=utf-8", state.embed_html.as_str(), Outcome::Continue),
+        ("POST", p) if p == solved => {
             let token = String::from_utf8_lossy(&payload).trim().to_owned();
             if token.is_empty() {
-                ("400 Bad Request", "text/plain", String::new(), Outcome::Continue)
+                ("400 Bad Request", "text/plain", "", Outcome::Continue)
             } else {
-                ("204 No Content", "text/plain", String::new(), Outcome::Solved(token))
+                ("204 No Content", "text/plain", "", Outcome::Solved(token))
             }
         }
-        ("POST", p) if p == cancel => ("204 No Content", "text/plain", String::new(), Outcome::Cancelled),
-        _ => ("404 Not Found", "text/plain", String::new(), Outcome::Continue),
+        ("POST", p) if p == cancel => ("204 No Content", "text/plain", "", Outcome::Cancelled),
+        _ => ("404 Not Found", "text/plain", "", Outcome::Continue),
     };
-    let head = format!(
-        "HTTP/1.1 {status}\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nconnection: close\r\n\r\n",
-        body.len()
-    );
-    let stream = reader.get_mut();
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(body.as_bytes()).await?;
-    let _ = stream.shutdown().await;
+    write_response(reader.get_mut(), status, ctype, body).await?;
     Ok(outcome)
 }
 
 pub struct LocalPage {
     listener: TcpListener,
-    nonce: String,
-    html: String,
-    embed_html: String,
+    state: Arc<PageState>,
 }
 
 impl LocalPage {
@@ -204,12 +224,15 @@ impl LocalPage {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let html = page(ch, text, &nonce, false);
         let embed_html = page(ch, text, &nonce, true);
-        Ok(Self { listener, nonce, html, embed_html })
+        Ok(Self {
+            listener,
+            state: Arc::new(PageState { nonce, html, embed_html }),
+        })
     }
 
     pub fn url(&self) -> String {
         let port = self.listener.local_addr().map(|a| a.port()).unwrap_or(0);
-        format!("http://127.0.0.1:{port}/{}", self.nonce)
+        format!("http://127.0.0.1:{port}/{}", self.state.nonce)
     }
 
     pub fn embed_url(&self) -> String {
@@ -217,13 +240,30 @@ impl LocalPage {
     }
 
     pub async fn wait(self) -> Option<String> {
+        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONNS));
         let serve = async {
+            let mut tasks = tokio::task::JoinSet::new();
             loop {
-                let Ok((stream, _)) = self.listener.accept().await else { return None };
-                match tokio::time::timeout(Duration::from_secs(10), handle(stream, &self.html, &self.embed_html, &self.nonce)).await {
-                    Ok(Ok(Outcome::Solved(t))) => return Some(t),
-                    Ok(Ok(Outcome::Cancelled)) => return None,
-                    _ => {}
+                tokio::select! {
+                    accepted = self.listener.accept() => {
+                        let Ok((stream, _)) = accepted else { return None };
+                        let Ok(permit) = sem.clone().try_acquire_owned() else {
+                            drop(stream);
+                            continue;
+                        };
+                        let state = self.state.clone();
+                        tasks.spawn(async move {
+                            let _permit = permit;
+                            tokio::time::timeout(Duration::from_secs(10), handle(stream, state)).await
+                        });
+                    }
+                    Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
+                        match joined {
+                            Ok(Ok(Ok(Outcome::Solved(t)))) => return Some(t),
+                            Ok(Ok(Ok(Outcome::Cancelled))) => return None,
+                            _ => {}
+                        }
+                    }
                 }
             }
         };
@@ -304,5 +344,33 @@ mod tests {
             sol.headers(),
             vec![("x-captcha-key", "P1_abcd".to_owned()), ("x-captcha-rqtoken", "tok".to_owned()), ("x-captcha-session-id", "sess".to_owned())]
         );
+    }
+
+    #[tokio::test]
+    async fn idle_preconnect_socket_does_not_block_captcha_solve() {
+        let b = body();
+        let ch = Challenge::from_body(&b).unwrap();
+        let page = LocalPage::bind(&ch, &PageText::default()).await.unwrap();
+        let url = page.url();
+        let rest = url.trim_start_matches("http://");
+        let (addr, path) = rest.split_once('/').unwrap();
+        let addr = addr.to_owned();
+        let path = format!("/{path}");
+        let _idle = TcpStream::connect(&addr).await.unwrap();
+        let waiter = tokio::spawn(page.wait());
+
+        let mut get_sock = TcpStream::connect(&addr).await.unwrap();
+        get_sock.write_all(format!("GET {path} HTTP/1.1\r\nhost: x\r\n\r\n").as_bytes()).await.unwrap();
+        let mut out = String::new();
+        get_sock.read_to_string(&mut out).await.unwrap();
+        assert!(out.starts_with("HTTP/1.1 200"));
+
+        let mut post_sock = TcpStream::connect(&addr).await.unwrap();
+        post_sock
+            .write_all(format!("POST {path}/solved HTTP/1.1\r\ncontent-length: 7\r\n\r\nP1_fast").as_bytes())
+            .await
+            .unwrap();
+        let key = tokio::time::timeout(Duration::from_secs(2), waiter).await.unwrap().unwrap();
+        assert_eq!(key.as_deref(), Some("P1_fast"));
     }
 }

@@ -63,6 +63,7 @@ use store::{KeyringStore, Secret, TokenStore};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(45);
 const TYPING_INTERVAL: Duration = Duration::from_secs(8);
+const RESTORE_OFFLINE_RETRIES: u32 = 4;
 
 fn reset_typing(last: &Mutex<Option<(u64, Instant)>>, channel: u64) {
     let mut last = last.lock();
@@ -163,6 +164,7 @@ struct Inner {
     pre_session_pages: Mutex<Vec<Vec<api::Message>>>,
     store: Arc<dyn TokenStore>,
     saved_token: Mutex<Option<SavedToken>>,
+    restore_gen: std::sync::atomic::AtomicU64,
     props: ClientProperties,
 }
 
@@ -238,6 +240,7 @@ impl DiscordBackend {
                 pre_session_pages: Mutex::new(Vec::new()),
                 store,
                 saved_token: Mutex::new(Some(saved_token)),
+                restore_gen: std::sync::atomic::AtomicU64::new(0),
                 props: ClientProperties::current(),
             }),
         }
@@ -769,6 +772,7 @@ impl Backend for DiscordBackend {
     }
 
     fn login(&self, creds: Credentials) -> BoxFuture<ReadyData> {
+        self.inner.restore_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.spawn(move |inner| async move {
             match creds {
                 Credentials::Token(t) => {
@@ -796,6 +800,7 @@ impl Backend for DiscordBackend {
     }
 
     fn restore_session(&self) -> Option<BoxFuture<ReadyData>> {
+        let generation = self.inner.restore_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         Some(self.spawn(move |inner| async move {
             let saved = inner.saved_token.lock().take();
             let tok = match saved {
@@ -810,12 +815,22 @@ impl Backend for DiscordBackend {
             phoenix_base::perf::mark("keyring_loaded");
             *inner.pre_rest.lock() = Some(RestClient::new(tok.expose(), inner.props.clone()));
             let mut backoff = phoenix_api::rest::backoff::Backoff::new(1000., Some(30_000.), true);
+            let mut offline_retries = 0u32;
             let res = loop {
+                if inner.restore_gen.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                    return Err(err(""));
+                }
                 match connect(inner.clone(), tok.clone(), false).await {
-                    Err(e) if e.is_offline() => tokio::time::sleep(backoff.fail()).await,
+                    Err(e) if e.is_offline() && offline_retries < RESTORE_OFFLINE_RETRIES => {
+                        offline_retries += 1;
+                        tokio::time::sleep(backoff.fail()).await;
+                    }
                     res => break res,
                 }
             };
+            if inner.restore_gen.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                return Err(err(""));
+            }
             if let Err(e) = &res
                 && e.is_unauthorized()
             {
@@ -1228,6 +1243,7 @@ impl Backend for DiscordBackend {
     }
 
     fn logout(&self) -> BoxFuture<()> {
+        self.inner.restore_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.spawn(move |inner| async move {
             inner.saved_token.lock().take();
             inner.mfa_ticket.lock().take();

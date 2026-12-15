@@ -50,6 +50,7 @@ struct Shown {
 static TX: Mutex<Option<mpsc::UnboundedSender<Msg>>> = Mutex::new(None);
 static PAGE: Mutex<(String, bool)> = Mutex::new((String::new(), false));
 static NEXT: AtomicU64 = AtomicU64::new(1);
+static SOLVE_GATE: std::sync::LazyLock<tokio::sync::Mutex<()>> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 thread_local! {
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
@@ -183,10 +184,39 @@ pub fn page_text() -> PageText {
     }
 }
 
+#[cfg_attr(not(all(feature = "webview", any(target_os = "windows", target_os = "macos"))), allow(dead_code))]
+pub(crate) fn allow_navigation(embed_url: &str, target: &str) -> bool {
+    if target == embed_url || target == "about:blank" {
+        return true;
+    }
+    let Some(rest) = target.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    matches!(
+        host,
+        "newassets.hcaptcha.com"
+            | "assets.hcaptcha.com"
+            | "js.hcaptcha.com"
+            | "api.hcaptcha.com"
+            | "api2.hcaptcha.com"
+            | "imgs.hcaptcha.com"
+            | "imgs2.hcaptcha.com"
+            | "imgs3.hcaptcha.com"
+    )
+}
+
 pub fn solver() -> Solver {
     captcha::solver(|body| async move {
         let ch = Challenge::from_body(&body)?;
-        let page = LocalPage::bind(&ch, &page_text()).await.ok()?;
+        let _gate = SOLVE_GATE.lock().await;
+        let page = match LocalPage::bind(&ch, &page_text()).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(service = %ch.service, "captcha: local solver unavailable: {e}");
+                return None;
+            }
+        };
         let key = match present(page.url(), page.embed_url()) {
             Some((id, cancelled)) => {
                 let key = tokio::select! {
@@ -370,5 +400,17 @@ mod tests {
         for v in ["--scrim:", "--surface:", "--border:", "--strong:", "--subtle:", "--icon:", "--icon-hover:", "--wash-start:", "--wash-end:"] {
             assert!(css.contains(v), "{v}");
         }
+    }
+
+    #[test]
+    fn navigation_guard_keeps_webview_on_embed_and_hcaptcha_widgets() {
+        let embed = "http://127.0.0.1:43210/abc/embed";
+        assert!(allow_navigation(embed, embed));
+        assert!(allow_navigation(embed, "about:blank"));
+        assert!(allow_navigation(embed, "https://newassets.hcaptcha.com/captcha/v1/123/static/hcaptcha.html"));
+        assert!(!allow_navigation(embed, "https://www.hcaptcha.com/privacy"));
+        assert!(!allow_navigation(embed, "https://discord.com/terms"));
+        assert!(!allow_navigation(embed, "http://127.0.0.1:9999/other"));
+        assert!(!allow_navigation(embed, "javascript:alert(1)"));
     }
 }

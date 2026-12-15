@@ -495,6 +495,10 @@ fn jitter() -> f64 {
     rand::random::<f64>()
 }
 
+fn invalid_session_delay(j: f64) -> Duration {
+    Duration::from_millis(1000 + (j.clamp(0.0, 1.0) * 4000.0) as u64)
+}
+
 pub fn should_resume(has_session: bool, last_ack: Option<SystemTime>, now: SystemTime) -> bool {
     has_session && last_ack.is_none_or(|t| now.duration_since(t).unwrap_or_default() <= RESUME_WINDOW)
 }
@@ -984,6 +988,12 @@ impl Runner {
                             } else {
                                 self.session.session_id = None;
                                 self.session.seq = None;
+                                self.session.resume_url = None;
+                                let delay = invalid_session_delay(jitter());
+                                if !self.wait(delay).await {
+                                    Self::close(&mut ws, 1000, "shutdown").await;
+                                    return Outcome::Shutdown;
+                                }
                                 self.identify()
                             };
                             if let Err(e) = Self::send_json(&mut ws, &next).await {
@@ -1210,5 +1220,13 @@ mod tests {
         assert_eq!(p["op"], 37);
         assert_eq!(p["d"]["subscriptions"]["1"]["channels"]["2"], json!([[0, 99]]));
         assert_eq!(p["d"]["subscriptions"]["1"]["typing"], true);
+    }
+
+    #[test]
+    fn invalid_session_delay_is_between_one_and_five_seconds() {
+        assert_eq!(invalid_session_delay(0.0), Duration::from_secs(1));
+        assert_eq!(invalid_session_delay(1.0), Duration::from_secs(5));
+        assert_eq!(invalid_session_delay(-0.5), Duration::from_secs(1));
+        assert_eq!(invalid_session_delay(2.0), Duration::from_secs(5));
     }
 }

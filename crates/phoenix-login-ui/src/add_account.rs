@@ -45,7 +45,12 @@ fn form<H: LoginHost>(app: &H, window: &Window, cx: &mut Context<H>) -> gpui::Di
                 .child(login::label(phoenix_i18n::t!("login.password")))
                 .child(login::field(&app.login().password, 40., 12., err_password.is_some(), Some(reveal), window, cx))
                 .children(login::error_line(err_password))
-                .child(div().mt(z(4.)).flex().child(login::text_link("addacct-forgot", phoenix_i18n::t!("login.forgot")))),
+                .child(
+                    div()
+                        .mt(z(4.))
+                        .flex()
+                        .child(login::text_link("addacct-forgot", phoenix_i18n::t!("login.forgot")).on_click(|_, _, cx| cx.open_url("https://discord.com/login"))),
+                ),
         )
 }
 
