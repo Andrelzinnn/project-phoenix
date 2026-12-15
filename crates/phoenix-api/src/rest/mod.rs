@@ -518,7 +518,7 @@ impl RestClient {
 
     fn headers(&self, method: &Method) -> HeaderMap {
         let mut h = HeaderMap::new();
-        h.insert("sec-ch-ua-platform", HeaderValue::from_static("\"Linux\""));
+        h.insert("sec-ch-ua-platform", HeaderValue::from_static(self.inner.props.sec_ch_ua_platform()));
         if let Some(t) = &self.inner.token
             && let Ok(v) = HeaderValue::from_str(t)
         {

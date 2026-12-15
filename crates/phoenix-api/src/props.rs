@@ -181,6 +181,14 @@ impl ClientProperties {
         &self.browser_user_agent
     }
 
+    pub fn sec_ch_ua_platform(&self) -> &'static str {
+        match self.os.as_str() {
+            "Windows" => "\"Windows\"",
+            "Mac OS X" | "macOS" => "\"macOS\"",
+            _ => "\"Linux\"",
+        }
+    }
+
     pub fn to_value(&self, app_state: &str) -> serde_json::Value {
         let mut v = serde_json::to_value(self).expect("properties serialize");
         if let Some(m) = v.as_object_mut() {
@@ -315,6 +323,14 @@ mod tests {
     #[test]
     fn client_hints_follow_chromium() {
         assert_eq!(sec_ch_ua("152.0.7977.169"), "\"Not?A_Brand\";v=\"24\", \"Chromium\";v=\"152\"");
+        let mut p = ClientProperties::linux_desktop();
+        assert_eq!(p.sec_ch_ua_platform(), "\"Linux\"");
+        p.os = "Windows".into();
+        assert_eq!(p.sec_ch_ua_platform(), "\"Windows\"");
+        p.os = "Mac OS X".into();
+        assert_eq!(p.sec_ch_ua_platform(), "\"macOS\"");
+        p.os = "macOS".into();
+        assert_eq!(p.sec_ch_ua_platform(), "\"macOS\"");
     }
 
     #[test]

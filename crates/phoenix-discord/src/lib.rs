@@ -95,9 +95,9 @@ fn api_err(e: ApiError) -> BackendError {
             }),
         ),
         ApiError::Api { body, .. } if e.is_unauthorized() => {
-            err(if body.message.is_empty() { phoenix_i18n::t!("login.invalid").to_string() } else { body.message.clone() })
+            BackendError::unauthorized(if body.message.is_empty() { phoenix_i18n::t!("login.invalid").to_string() } else { body.message.clone() })
         }
-        _ if e.is_unauthorized() => err("Invalid token."),
+        _ if e.is_unauthorized() => BackendError::unauthorized("Invalid token."),
         ApiError::RateLimited { retry_after, .. } => {
             err(phoenix_i18n::t!("login.rate_limited", secs = retry_after.as_secs().max(1)).to_string())
         }
@@ -159,6 +159,7 @@ struct Inner {
     suspended_token: Mutex<Option<Secret>>,
     remote_auth: Mutex<Option<tokio::task::AbortHandle>>,
     pre_rest: Mutex<Option<RestClient>>,
+    pre_fingerprint: Mutex<Option<String>>,
     pre_session_pages: Mutex<Vec<Vec<api::Message>>>,
     store: Arc<dyn TokenStore>,
     saved_token: Mutex<Option<SavedToken>>,
@@ -173,6 +174,16 @@ impl Inner {
     }
     fn session(&self) -> Result<Arc<Session>, BackendError> {
         self.session.lock().clone().ok_or_else(|| err("Not logged in."))
+    }
+    async fn unauth_rest(&self) -> RestClient {
+        let rest = RestClient::unauthenticated(self.props.clone());
+        let cached = self.pre_fingerprint.lock().clone();
+        if let Some(fp) = cached {
+            rest.set_fingerprint(Some(fp));
+        } else if let Some(fp) = rest.ensure_fingerprint().await {
+            *self.pre_fingerprint.lock() = Some(fp);
+        }
+        rest
     }
     fn note_pre_session(&self, msgs: &[api::Message]) {
         let mut pages = self.pre_session_pages.lock();
@@ -223,6 +234,7 @@ impl DiscordBackend {
                 suspended_token: Mutex::new(None),
                 remote_auth: Mutex::new(None),
                 pre_rest: Mutex::new(None),
+                pre_fingerprint: Mutex::new(None),
                 pre_session_pages: Mutex::new(Vec::new()),
                 store,
                 saved_token: Mutex::new(Some(saved_token)),
@@ -336,7 +348,10 @@ async fn connect(inner: Arc<Inner>, token: Secret, remember: bool) -> Result<Rea
                     phoenix_base::perf::span("gateway_ready", t0);
                     return Ok(r);
                 }
-                GatewayEvent::Fatal { code, reason } => return Err(err(convert::fatal_message(code, &reason))),
+                GatewayEvent::Fatal { code, reason } => {
+                    let msg = convert::fatal_message(code, &reason);
+                    return Err(if code == 4004 { BackendError::unauthorized(msg) } else { err(msg) });
+                }
                 _ => {}
             }
         }
@@ -439,6 +454,7 @@ fn start_session(
     pins::init(&session.cache);
     phoenix_api::rest::experiments::set_apex(ready.apex_experiments.as_ref());
     *inner.session.lock() = Some(session.clone());
+    inner.pre_fingerprint.lock().take();
     let afk_timeout = session.presence.lock().afk_timeout;
     self_presence::watch_idle(inner, afk_timeout);
     arrpc::watch(inner);
@@ -766,8 +782,7 @@ impl Backend for DiscordBackend {
                     if login.trim().is_empty() || password.is_empty() {
                         return Err(err("Enter your email and password."));
                     }
-                    let rest = RestClient::unauthenticated(inner.props.clone());
-                    rest.ensure_fingerprint().await;
+                    let rest = inner.unauth_rest().await;
                     let res = account::password_login(&rest, login.trim(), &password, undelete).await.map_err(|e| account::keep_suspended(&inner, e));
                     match res.map_err(login_err)? {
                         LoginResponse::Token { token, .. } => connect(inner, Secret::new(token), true).await,
@@ -802,7 +817,7 @@ impl Backend for DiscordBackend {
                 }
             };
             if let Err(e) = &res
-                && e.0 == "Invalid token."
+                && e.is_unauthorized()
             {
                 let _ = store_op(&inner.store, |s| s.clear()).await;
             }
@@ -825,6 +840,7 @@ impl Backend for DiscordBackend {
     fn reset_mfa(&self) {
         self.inner.mfa_ticket.lock().take();
         self.inner.mfa_instance.lock().take();
+        self.inner.pre_fingerprint.lock().take();
     }
 
     fn remote_auth(&self) -> Option<BoxFuture<ReadyData>> {
@@ -1218,8 +1234,16 @@ impl Backend for DiscordBackend {
             inner.mfa_instance.lock().take();
             inner.suspended_token.lock().take();
             inner.pre_rest.lock().take();
-            if let Some(s) = inner.session.lock().take() {
+            inner.pre_fingerprint.lock().take();
+            let session = inner.session.lock().take();
+            if let Some(s) = session {
+                s.science.shutdown();
                 s.gateway.shutdown();
+                match tokio::time::timeout(Duration::from_secs(3), s.rest.logout()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::debug!("logout request failed: {e}"),
+                    Err(_) => tracing::debug!("logout request timed out"),
+                }
             }
             let _ = tokio::task::spawn_blocking(|| {
                 snapshot::clear();
@@ -1238,6 +1262,7 @@ impl Backend for DiscordBackend {
                 return Err(err(phoenix_i18n::t!("accounts.switch_failed").to_string()));
             };
             if let Some(s) = inner.session.lock().take() {
+                s.science.shutdown();
                 s.gateway.shutdown();
             }
             let _ = tokio::task::spawn_blocking(|| {
@@ -1247,7 +1272,7 @@ impl Backend for DiscordBackend {
             .await;
             let res = connect(inner.clone(), tok, true).await;
             if let Err(e) = &res
-                && e.0 == "Invalid token."
+                && e.is_unauthorized()
             {
                 let _ = store_op(&inner.store, move |s| s.clear_account(id)).await;
                 let _ = tokio::task::spawn_blocking(move || phoenix_model::saved_accounts::forget(id)).await;
@@ -2119,5 +2144,28 @@ mod ack_tests {
         assert_eq!(super::ack_target_message(Some(60), scheduled), Some(super::api::Snowflake(60)));
         assert_eq!(super::ack_target_message(Some(49), scheduled), None);
         assert_eq!(super::ack_target_message(None, scheduled), Some(scheduled));
+    }
+
+    #[test]
+    fn unauthorized_401_is_marked_regardless_of_message() {
+        let with_msg = super::api_err(super::ApiError::Api {
+            status: 401,
+            body: Box::new(phoenix_api::error::ApiErrorBody {
+                code: 0,
+                message: "401: Unauthorized".into(),
+                ..Default::default()
+            }),
+            raw: String::new(),
+        });
+        assert!(with_msg.is_unauthorized());
+        assert_eq!(with_msg.user_message(), "401: Unauthorized");
+
+        let empty_msg = super::api_err(super::ApiError::Api {
+            status: 401,
+            body: Box::default(),
+            raw: String::new(),
+        });
+        assert!(empty_msg.is_unauthorized());
+        assert!(!empty_msg.user_message().is_empty());
     }
 }

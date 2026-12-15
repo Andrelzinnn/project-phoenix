@@ -27,6 +27,7 @@ const FIELDS: &str = "\u{2}fields\u{2}";
 const ACCOUNT: &str = "\u{3}account\u{3}";
 const OFFLINE: &str = "\u{4}offline\u{4}";
 const RATE_LIMITED: &str = "\u{5}rate-limited\u{5}";
+const UNAUTHORIZED: &str = "\u{6}unauthorized\u{6}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountStatus {
@@ -147,8 +148,17 @@ impl BackendError {
     pub fn is_offline(&self) -> bool {
         self.0.starts_with(OFFLINE)
     }
+    pub fn unauthorized(msg: impl std::fmt::Display) -> Self {
+        Self(format!("{UNAUTHORIZED}{msg}"))
+    }
+    pub fn is_unauthorized(&self) -> bool {
+        self.0.starts_with(UNAUTHORIZED)
+    }
     pub fn user_message(&self) -> &str {
-        self.0.strip_prefix(OFFLINE).unwrap_or(&self.0)
+        self.0
+            .strip_prefix(OFFLINE)
+            .or_else(|| self.0.strip_prefix(UNAUTHORIZED))
+            .unwrap_or(&self.0)
     }
 }
 
@@ -824,5 +834,13 @@ mod error_tests {
         assert!(!e.is_rejected() && e.account_status().is_none());
         assert!(!BackendError("Invalid token.".into()).is_offline());
         assert!(!BackendError::rejected("nope").is_offline());
+    }
+
+    #[test]
+    fn unauthorized_errors_strip_marker_in_user_message() {
+        let e = BackendError::unauthorized("401: Unauthorized");
+        assert!(e.is_unauthorized());
+        assert_eq!(e.user_message(), "401: Unauthorized");
+        assert!(!BackendError::offline("x").is_unauthorized());
     }
 }

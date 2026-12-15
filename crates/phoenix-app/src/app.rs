@@ -190,6 +190,8 @@ impl PhoenixApp {
             crate::actions::close_modal();
             crate::ui::modals::add_account::end(self);
         }
+        self.login_ui.clear_fields = true;
+        self.login_ui.reveal_password = false;
         self.persist_chat_position();
         let mine = self.people.activities.remove(&r.me.id);
         let known_presences = std::mem::take(&mut self.presences);

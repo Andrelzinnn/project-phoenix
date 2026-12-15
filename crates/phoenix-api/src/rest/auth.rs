@@ -155,6 +155,10 @@ impl RestClient {
         Ok(t.token)
     }
 
+    pub async fn logout(&self) -> Result<()> {
+        self.call_empty(Method::POST, "/auth/logout", Body::Json(json!({ "provider": null, "voip_provider": null }))).await
+    }
+
     pub async fn remote_auth_login(&self, ticket: &str, captcha: Option<&CaptchaSolution>) -> Result<String> {
         #[derive(Deserialize)]
         struct E {
@@ -451,5 +455,15 @@ mod tests {
     fn mfa_paths_match_the_client_routes() {
         assert_eq!(login_mfa_path(LoginMfaType::Totp), "/auth/mfa/totp");
         assert_eq!(login_mfa_path(LoginMfaType::Webauthn), "/auth/mfa/webauthn");
+    }
+
+    #[tokio::test]
+    async fn logout_posts_to_auth_logout_and_accepts_204() {
+        let (rest, server) = serve(vec![("204 No Content", "")]).await;
+        timeout(rest.logout()).await.unwrap();
+        let seen = server.await.unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].0.starts_with("POST /auth/logout "));
+        assert_eq!(seen[0].1, json!({ "provider": null, "voip_provider": null }));
     }
 }

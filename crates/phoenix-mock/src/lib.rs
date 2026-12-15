@@ -88,6 +88,7 @@ struct Inner {
     acked_channels: Vec<Id>,
     captcha_replays: Vec<Vec<(&'static str, String)>>,
     mfa: Option<phoenix_backend::types::auth::MfaOptions>,
+    mfa_suspended: bool,
     ip_authorized: bool,
     suspended: Option<String>,
     settings: phoenix_backend::types::synced::SyncedSettings,
@@ -418,6 +419,7 @@ impl MockBackend {
                 acked_channels: Vec::new(),
                 captcha_replays: Vec::new(),
                 mfa: None,
+                mfa_suspended: false,
                 ip_authorized: false,
                 suspended: None,
                 settings,
@@ -808,7 +810,7 @@ pub fn mock_mfa(login: &str) -> Option<phoenix_backend::types::auth::MfaOptions>
     }
     match name {
         "mfa" => Some(MfaOptions { totp: true, sms: true, backup: true, webauthn: true }),
-        "totp" => Some(MfaOptions { totp: true, backup: true, ..Default::default() }),
+        "totp" | "suspended-mfa" => Some(MfaOptions { totp: true, backup: true, ..Default::default() }),
         "sms" => Some(MfaOptions { sms: true, ..Default::default() }),
         "key" => Some(MfaOptions { webauthn: true, ..Default::default() }),
         _ => None,
@@ -1372,6 +1374,7 @@ impl Backend for MockBackend {
     fn reset_mfa(&self) {
         if let Ok(mut i) = self.inner.lock() {
             i.mfa = None;
+            i.mfa_suspended = false;
         }
     }
 
@@ -1465,7 +1468,21 @@ impl Backend for MockBackend {
                 Err(BackendError(e))
             });
         }
+        let suspended = self.inner.lock().is_ok_and(|mut i| {
+            let s = std::mem::take(&mut i.mfa_suspended);
+            if s {
+                i.suspended = Some("suspended@phoenix.demo".into());
+            }
+            s
+        });
         self.reset_mfa();
+        if suspended {
+            let wait = self.delayed(|| ());
+            return Box::pin(async move {
+                wait.await?;
+                Err(BackendError::account(phoenix_backend::backend::AccountStatus::Suspended))
+            });
+        }
         self.login(Credentials::Token("mock-token".into()))
     }
 
@@ -1514,6 +1531,7 @@ impl Backend for MockBackend {
         {
             if let Ok(mut i) = inner.lock() {
                 i.mfa = Some(opts);
+                i.mfa_suspended = login == "suspended-mfa@phoenix.demo";
             }
             let wait = self.delayed(|| ());
             return Box::pin(async move {

@@ -109,7 +109,7 @@ impl DiscordBackend {
         self.spawn(move |inner| async move {
             let ticket = inner.mfa_ticket.lock().clone().ok_or_else(|| err(phoenix_i18n::t!("login_mfa.error_generic").to_string()))?;
             let instance = inner.mfa_instance.lock().clone();
-            let rest = RestClient::unauthenticated(inner.props.clone());
+            let rest = inner.unauth_rest().await;
             let token = rest
                 .login_mfa(method.api(), ticket.expose(), &code, instance.as_deref())
                 .await
@@ -128,8 +128,7 @@ impl DiscordBackend {
 
     pub(super) fn authorize_ip_impl(&self, login: String, code: String) -> BoxFuture<()> {
         self.spawn(move |inner| async move {
-            let rest = RestClient::unauthenticated(inner.props.clone());
-            rest.ensure_fingerprint().await;
+            let rest = inner.unauth_rest().await;
             let token = rest.verify_phone(login.trim(), &code).await.map_err(phone_err)?;
             rest.authorize_ip(&token).await.map_err(phone_err)
         })
@@ -137,8 +136,7 @@ impl DiscordBackend {
 
     pub(super) fn resend_phone_code_impl(&self, login: String) -> BoxFuture<()> {
         self.spawn(move |inner| async move {
-            let rest = RestClient::unauthenticated(inner.props.clone());
-            rest.ensure_fingerprint().await;
+            let rest = inner.unauth_rest().await;
             rest.resend_phone_code(login.trim()).await.map_err(phone_err)
         })
     }
@@ -146,7 +144,7 @@ impl DiscordBackend {
     pub(super) fn suspended_hub_impl(&self) -> BoxFuture<phoenix_backend::backend::SuspendedHub> {
         self.spawn(move |inner| async move {
             let token = inner.suspended_token.lock().clone().ok_or_else(|| err(phoenix_backend::backend::SUSPENDED_EXPIRED))?;
-            let rest = RestClient::unauthenticated(inner.props.clone());
+            let rest = inner.unauth_rest().await;
             let hub = rest.suspended_safety_hub(token.expose()).await.map_err(hub_err)?;
             Ok(suspended_hub(hub))
         })
@@ -169,7 +167,7 @@ impl DiscordBackend {
     pub(super) fn request_suspended_review_impl(&self, violation: u64, signal: Option<u8>, note: String) -> BoxFuture<()> {
         self.spawn(move |inner| async move {
             let token = inner.suspended_token.lock().clone().ok_or_else(|| err(phoenix_backend::backend::SUSPENDED_EXPIRED))?;
-            let rest = RestClient::unauthenticated(inner.props.clone());
+            let rest = inner.unauth_rest().await;
             rest.request_suspended_review(token.expose(), &violation.to_string(), signal, &note).await.map_err(review_err)
         })
     }
@@ -177,7 +175,7 @@ impl DiscordBackend {
     pub(super) fn send_mfa_sms_impl(&self) -> BoxFuture<String> {
         self.spawn(move |inner| async move {
             let ticket = inner.mfa_ticket.lock().clone().ok_or_else(|| err(phoenix_i18n::t!("login_mfa.error_generic").to_string()))?;
-            let rest = RestClient::unauthenticated(inner.props.clone());
+            let rest = inner.unauth_rest().await;
             rest.login_mfa_sms_send(ticket.expose()).await.map_err(mfa_err)
         })
     }
@@ -192,8 +190,7 @@ impl DiscordBackend {
         self.cancel_remote_auth_impl();
         self.spawn(move |inner| async move {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            let rest = RestClient::unauthenticated(inner.props.clone());
-            rest.ensure_fingerprint().await;
+            let rest = inner.unauth_rest().await;
             let task = tokio::spawn(remote_auth::run(rest, tx, None));
             *inner.remote_auth.lock() = Some(task.abort_handle());
             while let Some(ev) = rx.recv().await {

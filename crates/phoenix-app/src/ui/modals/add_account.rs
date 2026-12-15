@@ -50,10 +50,11 @@ pub fn sync(a: &mut PhoenixApp, window: &mut Window, cx: &mut Context<PhoenixApp
         return;
     }
     a.login_ui.clear_fields = false;
-    for f in [a.login.email.clone(), a.login.password.clone(), a.login.mfa.clone()] {
+    for f in [a.login.email.clone(), a.login.password.clone(), a.login.token.clone(), a.login.mfa.clone()] {
         f.update(cx, |s, cx| s.set_value("", window, cx));
     }
     a.login.password.update(cx, |s, cx| s.set_masked(true, window, cx));
+    a.login.token.update(cx, |s, cx| s.set_masked(true, window, cx));
 }
 
 #[cfg(test)]
@@ -198,5 +199,30 @@ mod tests {
             })
             .unwrap();
         crate::actions::close_modal();
+    }
+
+    #[gpui::test]
+    fn normal_login_clears_credentials_from_input_states(cx: &mut gpui::TestAppContext) {
+        let backend = Arc::new(MockBackend::synchronous());
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|w, cx| PhoenixApp::new(backend, w, cx));
+        window
+            .update(cx, |app, window, cx| {
+                app.login.with_token = true;
+                app.login.token.update(cx, |s, cx| s.set_value("secret-tok", window, cx));
+                type_login(app, "first@phoenix.demo", window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |app, window, cx| {
+                assert!(app.screen == Screen::Main);
+                sync(app, window, cx);
+                assert!(app.login.email.read(cx).value().is_empty());
+                assert!(app.login.password.read(cx).value().is_empty());
+                assert!(app.login.token.read(cx).value().is_empty());
+                assert!(app.login.mfa.read(cx).value().is_empty());
+            })
+            .unwrap();
     }
 }

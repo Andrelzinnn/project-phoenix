@@ -57,18 +57,7 @@ impl PhoenixApp {
                         crate::auth::start_mfa(this, cx)
                     }
                     Err(e) => match e.account_status() {
-                        Some(status) => {
-                            if status == crate::backend::AccountStatus::Suspended && this.login_ui.adding {
-                                crate::actions::close_modal();
-                                crate::ui::modals::add_account::end(this);
-                            }
-                            let entering = this.login.account != Some(status);
-                            this.login.account = Some(status);
-                            crate::auth::retry_qr(this, cx);
-                            if entering {
-                                crate::auth::gate::enter(this, status, cx)
-                            }
-                        }
+                        Some(status) => phoenix_login_ui::host::LoginHost::enter_account_status(this, status, cx),
                         None => {
                             this.login.account = None;
                             this.login.error = Some(e.user_message().to_owned().into())
@@ -166,7 +155,7 @@ impl PhoenixApp {
                     Err(e) if e.0 == crate::t!("accounts.switch_failed").as_ref() => {}
                     Err(e) => {
                         this.logout(cx);
-                        this.login.error = Some(e.0.into());
+                        this.login.error = Some(e.user_message().to_owned().into());
                     }
                 }
                 cx.notify();

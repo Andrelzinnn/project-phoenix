@@ -38,7 +38,7 @@ fn finish<H: LoginHost>(app: &mut H, res: Result<ReadyData, BackendError>, cx: &
             }
         }
         Err(e) => {
-            app.login_ui_mut().qr = QrState::Unavailable(e.0);
+            app.login_ui_mut().qr = QrState::Unavailable(e.user_message().to_owned());
             schedule_qr_retry(app, cx);
         }
     }
@@ -149,7 +149,7 @@ pub fn send_sms<H: LoginHost>(app: &mut H, initial: bool, cx: &mut Context<H>) {
             }
             match res {
                 Ok(phone) => flow.sms_phone = Some(phone.into()),
-                Err(e) => flow.error = Some(e.0.into()),
+                Err(e) => flow.error = Some(e.user_message().to_owned().into()),
             }
             cx.notify();
         });
@@ -218,9 +218,16 @@ pub fn submit_mfa<H: LoginHost>(app: &mut H, cx: &mut Context<H>) {
                     this.backend().cancel_remote_auth();
                     this.finish_login(ready, cx);
                 }
-                Err(e) if this.login_ui_mut().mfa.generation == generation => {
-                    this.login_ui_mut().mfa.submitting = false;
-                    this.login_ui_mut().mfa.error = Some(e.0.into());
+                Err(e) if this.login_ui().mfa.generation == generation => {
+                    if let Some(status) = e.account_status() {
+                        this.backend().reset_mfa();
+                        this.login_mut().mfa_step = false;
+                        this.login_ui_mut().mfa = MfaFlow::default();
+                        this.enter_account_status(status, cx);
+                    } else {
+                        this.login_ui_mut().mfa.submitting = false;
+                        this.login_ui_mut().mfa.error = Some(e.user_message().to_owned().into());
+                    }
                 }
                 Err(_) => {}
             }

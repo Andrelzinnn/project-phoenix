@@ -125,4 +125,29 @@ mod tests {
             })
             .unwrap();
     }
+
+    #[gpui::test]
+    fn suspended_account_behind_mfa_opens_the_safety_hub(cx: &mut gpui::TestAppContext) {
+        let backend = Arc::new(MockBackend::synchronous());
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|w, cx| PhoenixApp::new(backend, w, cx));
+        window.update(cx, |app, window, cx| login(app, "suspended-mfa@phoenix.demo", window, cx)).unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |app, window, cx| {
+                assert!(app.login.mfa_step);
+                app.login.mfa.update(cx, |s, cx| s.set_value("123456", window, cx));
+                crate::auth::submit_mfa(app, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |app, _, _| {
+                assert!(!app.login.mfa_step);
+                assert!(app.login_ui.mfa.error.is_none());
+                assert_eq!(app.login.account, Some(AccountStatus::Suspended));
+                assert!(matches!(app.login_ui.suspended.hub, gate::HubState::Ready(_)));
+            })
+            .unwrap();
+    }
 }

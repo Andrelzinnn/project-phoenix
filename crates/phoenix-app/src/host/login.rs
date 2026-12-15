@@ -109,4 +109,17 @@ impl phoenix_login_ui::host::LoginHost for PhoenixApp {
         phoenix_login_ui::register::clear_underage();
         self.apply_ready(ready, cx);
     }
+
+    fn enter_account_status(&mut self, status: crate::backend::AccountStatus, cx: &mut Context<Self>) {
+        if status == crate::backend::AccountStatus::Suspended && self.login_ui.adding {
+            crate::actions::close_modal();
+            crate::ui::modals::add_account::end(self);
+        }
+        let entering = self.login.account != Some(status);
+        self.login.account = Some(status);
+        crate::auth::retry_qr(self, cx);
+        if entering {
+            crate::auth::gate::enter(self, status, cx);
+        }
+    }
 }
