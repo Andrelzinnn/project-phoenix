@@ -241,7 +241,7 @@ calls `switchAccountToken`, which only then dispatches `LOGOUT {isSwitchingAccou
 | Header modal sm, blue wash, graphic, title, subtitle | 198725 / 772707 | `phoenix_captcha::modal` (`header_wash::wash` with `EXPRESSIVE_GRADIENT_BLUE_*`) | ✅ (02/12) |
 | hCaptcha widget inside the modal | iframe in the modal | Windows and macOS with `--features captcha-webview`: transparent wry child webview with the same modal (`/embed` page), locked to the embed URL and hCaptcha widget hosts (`allow_navigation`); `LocalPage::wait` serves connections concurrently and `SOLVE_GATE` serializes overlapping prompts | ✅ code, ❌ not built by the Linux integrator |
 | Linux | same | native modal; the widget slot opens the challenge in the browser (wry needs WebKitGTK and X11 for child views; GPUI has no GTK widget tree) | ❌ (browser) |
-| Escape closes | `LAYER_POP_ESCAPE_KEY` | backdrop click and × only in the native modal; Escape in the webview page | ❌ native Escape |
+| Escape closes | `LAYER_POP_ESCAPE_KEY` | `Step::Captcha` runs first in `phoenix_desktop::escape::escape_stack` and calls `phoenix_captcha::cancel`; Escape also closes the webview page | ✅ (02/12, see below) |
 
 ## Captcha modal details (02/12)
 
@@ -297,15 +297,18 @@ Read in `vanilla-register.json` and `vanilla-register-dob-open.json` (computed s
 
 ## Login audit hardening (15/12)
 
-Landed in `d2be47e` and `08a1987`:
+Landed in `d2be47e` (Lote 1) and `08a1987` (Lote 2); checked via unit and mock tests (no real-account interactive login traced):
 
-- **Suspended MFA routing & clean UI errors:** `submit_mfa` routes `e.account_status()` through `LoginHost::enter_account_status`, and login/MFA/switch-account flows display `BackendError::user_message()` so internal error sentinels never leak on screen (test `suspended_account_behind_mfa_opens_the_safety_hub`).
-- **401 / 4004 keyring cleanup:** `api_err` and pre-READY Gateway close `4004` return `BackendError::unauthorized`, which `restore_session` and `switch_account` use via `e.is_unauthorized()` to clear revoked tokens regardless of the server's localized error text (tests `unauthorized_errors_strip_marker_in_user_message`, `unauthorized_401_is_marked_regardless_of_message`).
-- **Pre-session fingerprint & platform hint:** `Inner::unauth_rest()` preserves the pre-session `X-Fingerprint` from `/auth/login` through MFA, phone 70007, Safety Hub, and QR remote auth; `ClientProperties::sec_ch_ua_platform()` derives `sec-ch-ua-platform` from `props.os`.
-- **Logout revocation & teardown:** `DiscordBackend::logout()` calls `s.science.shutdown()`, `s.gateway.shutdown()`, and `RestClient::logout()` (`POST /auth/logout` with `{"provider": null, "voip_provider": null}`, 3 s timeout); `switch_account()` shuts down `science` without revoking the previous account's saved token (test `logout_posts_to_auth_logout_and_accepts_204`).
-- **Credential zeroization & cleanup:** `Secret` zeroizes its buffer on `Drop` (`zeroize`), `apply_ready()` triggers `clear_fields` and resets `reveal_password` on normal login too, `add_account::sync` clears and re-masks `login.token`, and `saved_accounts::save_to` writes atomically via `.part` + `rename` with mode `0o600` on Unix (tests `normal_login_clears_credentials_from_input_states`, `save_to_writes_atomically_without_leaving_temp_file`).
-- **Captcha & offline restore resilience:** `phoenix_api::captcha::LocalPage` handles concurrent connections (`JoinSet` + `Semaphore(16)`) with `431`/`413` header/body caps (test `idle_preconnect_socket_does_not_block_captcha_solve`), `phoenix_captcha::solver()` serializes concurrent prompts via `SOLVE_GATE`, `web.rs` enforces `allow_navigation`, and `restore_session` bounds offline retries (`RESTORE_OFFLINE_RETRIES = 4`) and cancels via `restore_gen` if `login` or `logout` starts.
-- **Forgot & passkey links:** `login-forgot` and `addacct-forgot` open `https://discord.com/login`, and `qr-passkey` / WebAuthn MFA surface `login.passkey_unavailable`.
+| Item | Hardening & behaviour | Verification / tests | State |
+|---|---|---|---|
+| Suspended MFA routing & clean UI errors | `submit_mfa` routes `e.account_status()` via `LoginHost::enter_account_status` to Safety Hub, keeping the suspended token in memory only; login/MFA/switch-account flows display `BackendError::user_message()` so internal error sentinels never leak on screen | `suspended_account_behind_mfa_opens_the_safety_hub` | ✅ |
+| 401 / 4004 keyring cleanup | `api_err` and pre-READY Gateway close `4004` return `BackendError::unauthorized`, which `restore_session` and `switch_account` check via `e.is_unauthorized()` to clear revoked tokens regardless of localized server text | `unauthorized_errors_strip_marker_in_user_message`, `unauthorized_401_is_marked_regardless_of_message` | ✅ |
+| Pre-auth `X-Fingerprint` & platform hint | `Inner::unauth_rest()` preserves `pre_fingerprint` from `/auth/login` through MFA, phone 70007, Safety Hub, and QR remote auth, clearing on connect; `ClientProperties::sec_ch_ua_platform()` derives `sec-ch-ua-platform` from `props.os` | unit tests (`phoenix-api`, `phoenix-discord`) | ✅ |
+| Logout & 401 session teardown | `DiscordBackend::logout()` stops `s.science` and `s.gateway` and calls `RestClient::logout()` (`POST /auth/logout`, 3 s timeout); `switch_account()` stops `science` without revoking the previous saved token; `PhoenixApp::clear_session()` clears caches and `restore_gen` cancels stale `restore_session` loops | `logout_posts_to_auth_logout_and_accepts_204` | ✅ |
+| Secret zeroization & field cleanup | `phoenix_backend::types::secret::Secret` redacts `Debug` output and wipes its buffer on drop (`ZeroizeOnDrop`); `apply_ready()` triggers `clear_fields` and resets `reveal_password`; `add_account::sync` clears and re-masks `login.token` | `normal_login_clears_credentials_from_input_states` | ✅ |
+| Concurrent captcha server & solve gate | `phoenix_api::captcha::LocalPage` serves concurrent connections (`JoinSet` + `Semaphore(16)`) with `431`/`413` caps; `phoenix_captcha::solver()` serializes overlapping prompts via `SOLVE_GATE` | `idle_preconnect_socket_does_not_block_captcha_solve` | ✅ |
+| Captcha webview navigation allowlist | `phoenix_captcha::web` `allow_navigation` restricts child webview navigation to the local `/embed` URL and hCaptcha widget hosts | `phoenix-captcha` unit tests | ✅ |
+| Bounded offline restore, `0600` saved accounts & login links | `restore_session` caps offline retries (`RESTORE_OFFLINE_RETRIES = 4`) and checks `restore_gen`; `saved_accounts::save_to` writes atomically via `.part` + `rename` with Unix mode `0o600`; `login-forgot`/`addacct-forgot` open `https://discord.com/login` and `qr-passkey`/WebAuthn surface `login.passkey_unavailable` | `save_to_writes_atomically_without_leaving_temp_file` | ✅ |
 
 ## Captures still needed (2026-12-09)
 
