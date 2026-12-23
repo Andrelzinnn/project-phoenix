@@ -1073,6 +1073,17 @@ fn start_own_stream(st: &mut State, source: super::StreamSource, resolution: u32
     }
     st.stream_generation += 1;
     let generation = st.stream_generation;
+    let sound_src = match &source {
+        super::StreamSource::TestPattern => phoenix_voice::media::soundshare::Source::Tone,
+        #[cfg(windows)]
+        super::StreamSource::Selected {
+            target: phoenix_voice::media::desktop::Target::Window { pid, .. },
+            ..
+        } if *pid != 0 && *pid != std::process::id() => phoenix_voice::media::soundshare::Source::Process(*pid),
+        #[cfg(windows)]
+        super::StreamSource::Selected { .. } => phoenix_voice::media::soundshare::Source::ExcludeSelf,
+        _ => phoenix_voice::media::soundshare::Source::Monitor,
+    };
     st.own = Some(OwnStream {
         generation,
         key: None,
@@ -1087,16 +1098,8 @@ fn start_own_stream(st: &mut State, source: super::StreamSource, resolution: u32
         portal: None,
         preview_failed: None,
         stats: Default::default(),
-        sound_source: if source == super::StreamSource::TestPattern {
-            phoenix_voice::media::soundshare::Source::Tone
-        } else {
-            phoenix_voice::media::soundshare::Source::Monitor
-        },
-        sound: sound.then_some(if source == super::StreamSource::TestPattern {
-            phoenix_voice::media::soundshare::Source::Tone
-        } else {
-            phoenix_voice::media::soundshare::Source::Monitor
-        }),
+        sound_source: sound_src.clone(),
+        sound: sound.then_some(sound_src),
         audio_tx: None,
         soundshare: None,
     });

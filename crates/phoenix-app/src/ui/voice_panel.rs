@@ -30,7 +30,13 @@ pub fn media_failure_modal(failure: &crate::voice::MediaFailure, screen: bool) {
             crate::t!("voice.camera_unavailable"),
             crate::t!("voice.no_camera_detected"),
         ),
-        crate::voice::MediaFailure::NoFfmpeg => (title, crate::t!("voice.ffmpeg_missing")),
+        crate::voice::MediaFailure::NoFfmpeg => {
+            #[cfg(windows)]
+            let msg = SharedString::from(format!("{}\n\nWindows: winget install Gyan.FFmpeg\n(or place ffmpeg.exe next to discord-phoenix.exe)", crate::t!("voice.ffmpeg_missing")));
+            #[cfg(not(windows))]
+            let msg = crate::t!("voice.ffmpeg_missing");
+            (title, msg)
+        }
         crate::voice::MediaFailure::Other(e) => (title, SharedString::from(e.clone())),
     };
     crate::actions::open_modal(

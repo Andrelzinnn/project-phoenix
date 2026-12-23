@@ -119,8 +119,7 @@ fn alpha_decoder(path: &Path) -> Option<&'static str> {
 }
 
 pub fn available() -> bool {
-    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OK.get_or_init(ffmpeg::available)
+    ffmpeg::available()
 }
 
 pub fn output_fps(probe_fps: f64) -> f64 {

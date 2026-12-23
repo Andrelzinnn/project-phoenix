@@ -1,16 +1,105 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 use super::{EncodedVideo, VideoEncoder, VideoFrame};
 use crate::codec::{Codec, H264Profile, VideoEncoderConfig};
 use crate::rtp::h264;
 use crate::{Error, Result};
 
-pub fn ffmpeg_command() -> Command {
+pub const FFMPEG_ENV: &str = "PHOENIX_FFMPEG";
+const MISS_COOLDOWN: Duration = Duration::from_secs(2);
+
+static VERIFIED_FFMPEG: OnceLock<PathBuf> = OnceLock::new();
+static LAST_FFMPEG_MISS: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn push_unique(out: &mut Vec<PathBuf>, p: PathBuf) {
+    if !p.as_os_str().is_empty() && !out.contains(&p) {
+        out.push(p);
+    }
+}
+
+fn collect_winget_ffmpeg(packages_dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(packages_dir) else { return };
+    let mut pkgs: Vec<PathBuf> = rd
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().contains("ffmpeg"))
+        .map(|e| e.path())
+        .collect();
+    pkgs.sort();
+    for pkg in pkgs {
+        push_unique(out, pkg.join("ffmpeg.exe"));
+        push_unique(out, pkg.join("bin").join("ffmpeg.exe"));
+        if let Ok(children) = std::fs::read_dir(&pkg) {
+            let mut subdirs: Vec<PathBuf> = children.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            subdirs.sort();
+            for child in subdirs {
+                push_unique(out, child.join("bin").join("ffmpeg.exe"));
+            }
+        }
+    }
+}
+
+pub fn candidate_paths(
+    env_override: Option<&Path>,
+    exe_path: Option<&Path>,
+    local_app_data: Option<&Path>,
+    app_data: Option<&Path>,
+    user_profile: Option<&Path>,
+    windows_layout: bool,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let bin = if windows_layout { "ffmpeg.exe" } else { "ffmpeg" };
+    if let Some(p) = env_override.filter(|p| !p.as_os_str().is_empty()) {
+        push_unique(&mut out, p.to_path_buf());
+    }
+    if let Some(dir) = exe_path.and_then(Path::parent) {
+        push_unique(&mut out, dir.join(bin));
+        push_unique(&mut out, dir.join("bin").join(bin));
+    }
+    if windows_layout {
+        if let Some(local) = local_app_data.filter(|p| !p.as_os_str().is_empty()) {
+            push_unique(&mut out, local.join("discord-phoenix").join("bin").join("ffmpeg.exe"));
+            push_unique(&mut out, local.join("discord-phoenix").join("ffmpeg.exe"));
+            push_unique(&mut out, local.join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe"));
+            collect_winget_ffmpeg(&local.join("Microsoft").join("WinGet").join("Packages"), &mut out);
+        }
+        if let Some(roaming) = app_data.filter(|p| !p.as_os_str().is_empty()) {
+            push_unique(&mut out, roaming.join("discord-phoenix").join("bin").join("ffmpeg.exe"));
+        }
+        if let Some(home) = user_profile.filter(|p| !p.as_os_str().is_empty()) {
+            push_unique(&mut out, home.join("scoop").join("shims").join("ffmpeg.exe"));
+            push_unique(&mut out, home.join("scoop").join("apps").join("ffmpeg").join("current").join("bin").join("ffmpeg.exe"));
+        }
+        push_unique(&mut out, PathBuf::from(r"C:\ProgramData\chocolatey\bin\ffmpeg.exe"));
+        push_unique(&mut out, PathBuf::from(r"C:\ffmpeg\bin\ffmpeg.exe"));
+    }
+    push_unique(&mut out, PathBuf::from(bin));
+    out
+}
+
+fn runtime_candidates() -> Vec<PathBuf> {
+    let env_override = std::env::var_os(FFMPEG_ENV).map(PathBuf::from);
+    let exe_path = std::env::current_exe().ok();
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+    let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    candidate_paths(
+        env_override.as_deref(),
+        exe_path.as_deref(),
+        local_app_data.as_deref(),
+        app_data.as_deref(),
+        user_profile.as_deref(),
+        cfg!(windows),
+    )
+}
+
+fn make_command(bin: &Path) -> Command {
     #[allow(unused_mut)]
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(bin);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -19,8 +108,49 @@ pub fn ffmpeg_command() -> Command {
     cmd
 }
 
+fn spawn_check(bin: &Path) -> bool {
+    if bin.components().count() > 1 && !bin.is_file() {
+        return false;
+    }
+    make_command(bin)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+pub fn ffmpeg_command() -> Command {
+    if let Some(bin) = VERIFIED_FFMPEG.get() {
+        return make_command(bin);
+    }
+    let fallback = runtime_candidates()
+        .into_iter()
+        .find(|p| p.components().count() > 1 && p.is_file())
+        .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }));
+    make_command(&fallback)
+}
+
 pub fn available() -> bool {
-    ffmpeg_command().arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    if VERIFIED_FFMPEG.get().is_some() {
+        return true;
+    }
+    if let Ok(guard) = LAST_FFMPEG_MISS.lock()
+        && guard.is_some_and(|t| t.elapsed() < MISS_COOLDOWN)
+    {
+        return false;
+    }
+    for cand in runtime_candidates() {
+        if spawn_check(&cand) {
+            let _ = VERIFIED_FFMPEG.set(cand);
+            return true;
+        }
+    }
+    if let Ok(mut guard) = LAST_FFMPEG_MISS.lock() {
+        *guard = Some(Instant::now());
+    }
+    false
 }
 
 pub fn split_access_units(buf: &mut Vec<u8>, out: &mut Vec<Vec<u8>>) {
@@ -763,5 +893,40 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(got > 0);
+    }
+
+    #[test]
+    fn candidate_paths_prioritizes_override_sidecar_and_winget_packages() {
+        let base = std::env::temp_dir().join(format!("phoenix-ffmpeg-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let exe_dir = base.join("app");
+        let local = base.join("local");
+        let roaming = base.join("roaming");
+        let home = base.join("home");
+        let winget_bin = local
+            .join("Microsoft")
+            .join("WinGet")
+            .join("Packages")
+            .join("Gyan.FFmpeg_Microsoft.Winget.Source")
+            .join("ffmpeg-7.1")
+            .join("bin");
+        std::fs::create_dir_all(&winget_bin).unwrap();
+        let winget_exe = winget_bin.join("ffmpeg.exe");
+        std::fs::write(&winget_exe, b"").unwrap();
+        let override_exe = base.join("custom").join("ffmpeg.exe");
+        let exe = exe_dir.join("discord-phoenix.exe");
+
+        let list = candidate_paths(Some(&override_exe), Some(&exe), Some(&local), Some(&roaming), Some(&home), true);
+        let pos = |p: &Path| list.iter().position(|x| x == p).unwrap_or_else(|| panic!("missing {} in {list:?}", p.display()));
+
+        assert_eq!(pos(&override_exe), 0);
+        assert_eq!(pos(&exe_dir.join("ffmpeg.exe")), 1);
+        assert_eq!(pos(&exe_dir.join("bin").join("ffmpeg.exe")), 2);
+        assert!(pos(&local.join("discord-phoenix").join("bin").join("ffmpeg.exe")) < pos(&winget_exe));
+        assert!(pos(&local.join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe")) < pos(&winget_exe));
+        assert!(pos(&winget_exe) < pos(&home.join("scoop").join("shims").join("ffmpeg.exe")));
+        assert_eq!(list.last().map(PathBuf::as_path), Some(Path::new("ffmpeg.exe")));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
