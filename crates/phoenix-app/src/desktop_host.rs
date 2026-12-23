@@ -69,6 +69,16 @@ impl DesktopHost for PhoenixApp {
         !(self.vc.voice_channel.is_none() || self.vc.mic_muted || self.vc.deafened)
     }
 
+    fn keep_awake(&self) -> bool {
+        let Some(cid) = self.vc.voice_channel else { return false };
+        if self.voice.own_stream.is_some() || !self.voice.watching.is_empty() {
+            return true;
+        }
+        self.channels
+            .get(&cid)
+            .is_some_and(|ch| phoenix_backend::voice_flags::channel_has_video(&ch.voice_users))
+    }
+
     fn open_notification(&mut self, target: Target, cx: &mut Context<Self>) {
         match target {
             Target::Channel(ch) => {

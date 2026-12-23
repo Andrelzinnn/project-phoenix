@@ -15,6 +15,9 @@ pub struct VoiceView {
 pub trait DesktopHost: Sized + 'static {
     fn voice_view(&self) -> VoiceView;
     fn ptt_cue_allowed(&self) -> bool;
+    fn keep_awake(&self) -> bool {
+        false
+    }
     fn open_notification(&mut self, target: Target, cx: &mut Context<Self>);
     #[cfg(any(target_os = "linux", windows))]
     fn tray_state(&self) -> crate::tray::TrayState;

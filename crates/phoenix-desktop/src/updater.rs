@@ -13,8 +13,30 @@ use parking_lot::RwLock;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub const RELEASES_API_URL: &str = "https://api.github.com/repos/RoxasYTB/project-phoenix/releases";
-pub const RELEASES_PAGE_URL: &str = "https://github.com/RoxasYTB/project-phoenix/releases";
+pub const DEFAULT_REPO: &str = "Andrelzinnn/project-phoenix";
+pub const REPO_ENV: &str = "PHOENIX_UPDATE_REPO";
+pub const RELEASES_API_URL: &str = "https://api.github.com/repos/Andrelzinnn/project-phoenix/releases";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/Andrelzinnn/project-phoenix/releases";
+
+pub fn urls_for_repo(raw: Option<&str>) -> (String, String) {
+    let valid_part = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if let Some((owner, repo)) = raw.map(str::trim).and_then(|s| s.split_once('/'))
+        && !repo.contains('/')
+        && valid_part(owner)
+        && valid_part(repo)
+    {
+        return (
+            format!("https://api.github.com/repos/{owner}/{repo}/releases"),
+            format!("https://github.com/{owner}/{repo}/releases"),
+        );
+    }
+    (RELEASES_API_URL.to_owned(), RELEASES_PAGE_URL.to_owned())
+}
+
+pub fn releases_urls() -> (String, String) {
+    let raw = std::env::var(REPO_ENV).ok().or_else(|| option_env!("PHOENIX_UPDATE_REPO").map(str::to_owned));
+    urls_for_repo(raw.as_deref())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreId {
@@ -277,7 +299,8 @@ pub fn parse_releases_json(json: &str, current: &SemVer, include_prerelease: boo
         let sha256sums_url = find_sha256sums(&assets);
         let name = item.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(tag).to_owned();
         let body = item.get("body").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let html_url = item.get("html_url").and_then(Value::as_str).unwrap_or(RELEASES_PAGE_URL).to_owned();
+        let (_, page_url) = releases_urls();
+        let html_url = item.get("html_url").and_then(Value::as_str).unwrap_or(&page_url).to_owned();
         let published_at = item.get("published_at").and_then(Value::as_str).unwrap_or_default().to_owned();
         let info = ReleaseInfo {
             tag: tag.to_owned(),
@@ -402,10 +425,11 @@ pub fn check_now(include_beta: bool, on_change: Arc<dyn Fn() + Send + Sync>) {
     }
     set_status(UpdateStatus::Checking, &*on_change);
     std::thread::spawn(move || {
+        let (api_url, _) = releases_urls();
         let res = phoenix_base::net::block_on(async move {
             let client = http_client()?;
             let resp = client
-                .get(RELEASES_API_URL)
+                .get(&api_url)
                 .header("Accept", "application/vnd.github+json")
                 .send()
                 .await
@@ -639,8 +663,9 @@ pub fn spawn_changelog<T: 'static>(cx: &mut gpui::Context<T>) {
     *CHANGELOG.write() = Some(Changelog::Loading);
     let (tx, rx) = futures::channel::oneshot::channel::<Changelog>();
     std::thread::spawn(move || {
+        let (api_url, _) = releases_urls();
         let res = phoenix_base::net::block_on(async {
-            let resp = http_client()?.get(RELEASES_API_URL).header("Accept", "application/vnd.github+json").send().await.map_err(|e| e.to_string())?;
+            let resp = http_client()?.get(&api_url).header("Accept", "application/vnd.github+json").send().await.map_err(|e| e.to_string())?;
             if !resp.status().is_success() {
                 return Err(format!("HTTP {}", resp.status().as_u16()));
             }
@@ -807,5 +832,22 @@ mod tests {
 
         let newer = SemVer::parse("0.2.0").unwrap();
         assert!(parse_releases_json(json, &newer, true, Platform::LinuxAppImage).is_none());
+    }
+
+    #[test]
+    fn urls_for_repo_defaults_to_fork_and_rejects_malformed_overrides() {
+        let default = (RELEASES_API_URL.to_owned(), RELEASES_PAGE_URL.to_owned());
+        assert_eq!(urls_for_repo(None), default);
+        assert_eq!(urls_for_repo(Some("")), default);
+        assert_eq!(urls_for_repo(Some("invalid")), default);
+        assert_eq!(urls_for_repo(Some("a/b/c")), default);
+        assert_eq!(urls_for_repo(Some("evil host/repo")), default);
+        assert_eq!(
+            urls_for_repo(Some("  RoxasYTB/project-phoenix  ")),
+            (
+                "https://api.github.com/repos/RoxasYTB/project-phoenix/releases".to_owned(),
+                "https://github.com/RoxasYTB/project-phoenix/releases".to_owned(),
+            )
+        );
     }
 }

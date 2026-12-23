@@ -2,7 +2,7 @@
 
 Phoenix is developed and tested daily on Linux (Wayland and X11). Windows builds are produced by the release workflow and a few contributors run them, but most Windows code paths have never been exercised by the main developers. This page lists what differs between the two platforms, what is missing on Windows, and how to build and test there.
 
-Status as of 2026-12-14. Legend: ✅ works, 🟡 partial or untested, ❌ missing.
+Status as of 2026-12-22. Legend: ✅ works, 🟡 partial or untested, ❌ missing.
 
 ## Windows status
 
@@ -17,18 +17,21 @@ Status as of 2026-12-14. Legend: ✅ works, 🟡 partial or untested, ❌ missin
 | Local Discord install (build number, splash, sounds, icons) | ✅ | ✅ (updated 2026-12-14) | Splash and resources scan `%LOCALAPPDATA%\Discord*\app-*\resources` (plus `vesktop`). Icons and fonts scan `%APPDATA%\discord*\Cache\Cache_Data`, `%LOCALAPPDATA%\discord*`, `%APPDATA%\vesktop`, and `%LOCALAPPDATA%\vesktop` (Electron caches newest-first). The build-info probe also checks `%LOCALAPPDATA%\Discord` and `%APPDATA%\discord`, so the client build number matches the installed client. |
 | Token storage | ✅ Secret Service | 🟡 Windows Credential Manager | `keyring` with `windows-native`. Untested by the main developers. |
 | Notifications | ✅ D-Bus, actions, click to open, close by tag | 🟡 (updated 2026-12-14, pending live test) | Uses native `windows` WinRT Toast (`crates/phoenix-desktop/src/notify/windows.rs`) with registered `AppUserModelID`, Start menu shortcut, circular/square avatar (bounded cache pruning), per-channel `SetTag`/`SetGroup` replacement, `.Activated` click routing (`open_target` -> `tray::activate` + `open_notification`), and `clear(tag)` via `ToastNotificationManager::History()`. |
-| System tray and taskbar badge | ✅ StatusNotifierItem, Unity launcher count | 🟡 (added 2026-12-14, pending live test) | `crates/phoenix-desktop/src/tray.rs` (`mod win`) implements native Windows tray via `tray-icon` 0.26 (`muda` 0.21) with left/double-click reopen, mirrored context menu, dynamic 32×32 status icons, and `ITaskbarList3::SetOverlayIcon` unread/mention taskbar badge (`1..9`, `9+`, or unread dot). |
-| Idle detection (auto "Idle" status) | ✅ Wayland `ext-idle-notify` | 🟡 (added 2026-11-30, untested) | `phoenix-base/src/idle.rs` polls `GetLastInputInfo` every 5 s and fires each timeout once (`poll_changes`, unit tested). Screen lock is still Linux only (logind). |
+| System tray and taskbar badge | ✅ StatusNotifierItem, Unity launcher count | 🟡 (updated 2026-12-22, pending live test) | `crates/phoenix-desktop/src/tray.rs` (`mod win`) implements native Windows tray via `tray-icon` 0.26 (`muda` 0.21) with left/double-click reopen, mirrored context menu, dynamic 32×32 status icons, `ITaskbarList3::SetOverlayIcon` unread/mention taskbar badge (`1..9`, `9+`, or unread dot), and `FlashWindowEx` taskbar flash when new mentions arrive unfocused. |
+| Idle detection (auto "Idle" status) | ✅ Wayland `ext-idle-notify` + logind lock | 🟡 (updated 2026-12-22, pending live test) | `phoenix-base/src/idle.rs` polls `GetLastInputInfo` every 5 s for idle timeouts and checks `OpenInputDesktop(DESKTOP_SWITCHDESKTOP)` every 10 s for Windows lock state (`Win+L`). |
+| Autostart ("Open Discord") | ✅ XDG `~/.config/autostart` | 🟡 (added 2026-12-22, pending live test) | `crates/phoenix-desktop/src/autostart.rs` writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\DiscordPhoenix` on Windows (respecting `PHOENIX_AUTOSTART_DIR` overrides for tests) and `.desktop` entries elsewhere. |
+| Text-to-speech (TTS) | ✅ `spd-say` (Speech Dispatcher) | 🟡 (added 2026-12-22, pending live test) | `crates/phoenix-desktop/src/tts.rs` uses a dedicated COM STA thread with SAPI `ISpeechVoice` (`SVSFlagsAsync`, `SVSFPurgeBeforeSpeak`, `SVSFIsNotXML`) on Windows and `spd-say` elsewhere. |
+| Network state & keep-awake | ✅ NetworkManager D-Bus + `ScreenSaver.Inhibit` | 🟡 (added 2026-12-22, pending live test) | `phoenix-discord/src/network.rs` uses `NotifyIpInterfaceChange` + `INetworkListManager::IsConnectedToInternet` on Windows. `phoenix-desktop/src/keep_awake.rs` keeps the display awake during active video calls/streams via `SetThreadExecutionState` (Windows) and `org.freedesktop.ScreenSaver.Inhibit` (Linux). |
 | Global hotkeys (push to talk, mute, deafen) | ✅ XDG portal `GlobalShortcuts` | 🟡 | Windows backend in `keybinds.rs` and `phoenix-voice` (`windows-sys` keyboard APIs). Untested by the main developers. |
 | Voice audio | ✅ cpal (PipeWire/ALSA) | 🟡 cpal (WASAPI) | Same code. Device names and default device switching are untested. |
 | Camera | ✅ V4L2 / PipeWire | 🟡 | `phoenix-voice/src/media/camera.rs` has a Windows path; untested. |
 | Screen share (Go Live) | ✅ XDG portal ScreenCast | 🟡 `xcap` | Window and screen pickers in `ui/modals/go_live.rs`, cursor capture fixed in PR #19. |
 | Local clips, game overlay | n/a | 🟡 | Windows only (PR #39). |
-| Streamer mode auto-detect (OBS) | ✅ `/proc` scan | ❌ | `streamer.rs` skips the scan off Linux. |
+| Streamer mode auto-detect (OBS) | ✅ `/proc` scan | 🟡 (added 2026-12-22, pending live test) | `crates/phoenix-desktop/src/streamer.rs` scans running Windows processes via `CreateToolhelp32Snapshot` + `QueryFullProcessImageNameW` with the same PID cache as Linux `/proc`. |
 | Deep links (`discord://`) | ✅ `.desktop` + `xdg-mime` | 🟡 (updated 2026-12-14) | Registered silently under `HKCU\Software\Classes\discord` via `reg add` (`CREATE_NO_WINDOW`); `deeplink::focus` calls `tray::activate(cx)` on Windows so hidden tray windows reopen. This overrides the official client's handler, like on Linux. |
 | Single instance | ✅ Unix socket | 🟡 loopback TCP IPC + auth secret | `deeplink/ipc.rs` authenticates single-instance loopback TCP handoffs with a per-session secret on Windows. |
 | Rich Presence (arRPC / Discord IPC) | ✅ Unix socket (`discord-ipc-0..9`) + Gateway Presence Update | 🟡 Named pipe (`\\.\pipe\discord-ipc-0..9`, pending live test) | `crates/phoenix-discord/src/arrpc.rs` and `self_presence.rs`: maps `SET_ACTIVITY` to Gateway Presence Update, cleans up activity on client disconnect, and resends on `READY` / `RESUMED`. |
-| Auto-update | ✅ AppImage replace, `.deb`/`.tar.gz` download | 🟡 | Windows downloads the `.exe` and opens its folder; no in-place replace. |
+| Auto-update | ✅ AppImage replace, `.deb`/`.tar.gz` download | 🟡 (updated 2026-12-22) | Defaults to `Andrelzinnn/project-phoenix` (overridable via `PHOENIX_UPDATE_REPO` at compile/runtime). Windows downloads the `.exe` and opens its folder; no in-place replace. |
 | Local build watch (`REV`, dev only) | ✅ inotify | ❌ | `local_update.rs` only watches on Linux. Not needed for contributors. |
 | Spell check dictionaries | ✅ system hunspell | 🟡 | Only the dictionaries downloaded by Phoenix; no system lookup on Windows. |
 | Memory trim, mmap of assets | ✅ glibc | n/a | Linux-only optimisations, no-ops elsewhere. |

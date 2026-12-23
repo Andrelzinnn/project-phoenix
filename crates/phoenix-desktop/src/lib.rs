@@ -5,6 +5,7 @@ pub mod deeplink;
 pub mod diagnostics;
 pub mod escape;
 pub mod host;
+pub mod keep_awake;
 pub mod keybinds;
 pub mod keymap;
 pub mod message_keys;

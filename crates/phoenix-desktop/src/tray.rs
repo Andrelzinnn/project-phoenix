@@ -721,15 +721,51 @@ mod win {
         sync_taskbar_badge(cx, count, unread);
     }
 
+    fn flash_if_unfocused(cx: &mut App) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetForegroundWindow},
+        };
+        let mut hwnds = Vec::new();
+        for w in cx.windows() {
+            let _ = w.update(cx, |_, window, _| {
+                if let Ok(handle) = HasWindowHandle::window_handle(window)
+                    && let RawWindowHandle::Win32(h) = handle.as_raw()
+                {
+                    hwnds.push(HWND(h.hwnd.get() as *mut core::ffi::c_void));
+                }
+            });
+        }
+        if hwnds.is_empty() {
+            return;
+        }
+        // SAFETY: GetForegroundWindow has no preconditions; hwnds[0] is a valid Win32 handle owned by GPUI.
+        unsafe {
+            let fg = GetForegroundWindow();
+            if !hwnds.contains(&fg) {
+                let info = FLASHWINFO {
+                    cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                    hwnd: hwnds[0],
+                    dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+                    uCount: 3,
+                    dwTimeout: 0,
+                };
+                let _ = FlashWindowEx(&info);
+            }
+        }
+    }
+
     pub fn update(st: TrayState, cx: &mut App) {
         if !cx.has_global::<Holder>() {
             return;
         }
-        let badge_changed = {
+        let (badge_changed, should_flash) = {
             let h = cx.global_mut::<Holder>();
             if h.state == st {
                 return;
             }
+            let prev_count = h.state.count;
             if h.state.icon() != st.icon()
                 && let Err(e) = h.tray.set_icon(h.icons.get(st.icon()).cloned())
             {
@@ -743,10 +779,13 @@ mod win {
             if changed {
                 h.last_badge = Some(next_badge);
             }
-            changed
+            (changed, st.count > prev_count)
         };
         if badge_changed {
             sync_taskbar_badge(cx, st.count, st.unread);
+        }
+        if should_flash {
+            flash_if_unfocused(cx);
         }
     }
 }
@@ -787,7 +826,15 @@ fn schedule<H: DesktopHost>(cx: &mut App) {
 }
 
 fn push<H: DesktopHost>(cx: &mut App) {
-    let st = cx.try_global::<Target<H>>().and_then(|t| t.0.upgrade()).map(|t| t.read(cx).tray_state());
+    let target = cx.try_global::<Target<H>>().and_then(|t| t.0.upgrade()).map(|t| {
+        let a = t.read(cx);
+        (a.tray_state(), a.keep_awake())
+    });
+    let (st, keep) = match target {
+        Some((st, keep)) => (Some(st), keep),
+        None => (None, false),
+    };
+    crate::keep_awake::sync(keep);
     let Some(f) = cx.try_global::<Feed>() else { return };
     let changed = st.is_some() && f.last != st;
     let poll = st.is_some_and(|s| s.connected) && !f.polling;

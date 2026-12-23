@@ -119,7 +119,34 @@ fn watch_lock(on: Shared) -> Option<()> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn watch_lock(on: Shared) -> Option<()> {
+    use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_SWITCHDESKTOP, OpenInputDesktop};
+
+    let is_desktop_locked = || {
+        // SAFETY: OpenInputDesktop takes no pointers; a non-null handle is closed immediately.
+        let h = unsafe { OpenInputDesktop(0, 0, DESKTOP_SWITCHDESKTOP) };
+        if h.is_null() {
+            true
+        } else {
+            // SAFETY: h is a valid desktop handle returned by OpenInputDesktop.
+            unsafe {
+                CloseDesktop(h);
+            }
+            false
+        }
+    };
+    let mut locked = is_desktop_locked();
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        let now = is_desktop_locked();
+        if let Some(change) = lock_change(&mut locked, now) {
+            (*on.lock())(LOCK, change);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn watch_lock(_: Shared) -> Option<()> {
     None
 }

@@ -1,4 +1,6 @@
-use std::{cell::RefCell, collections::VecDeque, process::Command, sync::Mutex};
+#[cfg(not(windows))]
+use std::process::Command;
+use std::{cell::RefCell, collections::VecDeque, sync::Mutex};
 
 use phoenix_model::Id;
 use phoenix_text::markdown::MentionResolver;
@@ -220,16 +222,119 @@ pub fn utterance(content: &str, author: &str, reply: Option<&str>, r: &dyn Menti
     }
 }
 
+#[cfg(not(windows))]
 fn language() -> &'static str {
     let l = phoenix_i18n::locale();
     l.split(['-', '_']).next().unwrap_or(l)
 }
 
+#[cfg(not(windows))]
 fn spd(args: &[&str]) -> Option<std::process::Child> {
     if phoenix_base::paths::is_sandboxed() {
         return None;
     }
     Command::new("spd-say").args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok()
+}
+
+#[cfg(windows)]
+mod win_tts {
+    use std::sync::{OnceLock, mpsc};
+
+    use phoenix_model::Id;
+    use windows::Win32::Media::Speech::{ISpeechVoice, SVSFIsNotXML, SVSFPurgeBeforeSpeak, SVSFlagsAsync, SpVoice, SpeechVoiceSpeakFlags};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::core::BSTR;
+
+    enum Cmd {
+        Speak { text: String, interrupt: bool, current: Option<(Id, Id)> },
+        Stop,
+    }
+
+    fn sender() -> Option<&'static mpsc::Sender<Cmd>> {
+        static TX: OnceLock<Option<mpsc::Sender<Cmd>>> = OnceLock::new();
+        TX.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Cmd>();
+            std::thread::Builder::new()
+                .name("phoenix-tts".into())
+                .spawn(move || worker(rx))
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+    }
+
+    fn worker(rx: mpsc::Receiver<Cmd>) {
+        // SAFETY: SAPI ISpeechVoice runs on this dedicated STA thread initialized via CoInitializeEx.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let Ok(voice): windows::core::Result<ISpeechVoice> = CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER) else {
+                tracing::debug!("tts: SAPI SpVoice unavailable");
+                return;
+            };
+            let mut pending: Option<Cmd> = None;
+            loop {
+                let cmd = match pending.take() {
+                    Some(c) => c,
+                    None => match rx.recv() {
+                        Ok(c) => c,
+                        Err(_) => break,
+                    },
+                };
+                match cmd {
+                    Cmd::Stop => {
+                        let flags = SpeechVoiceSpeakFlags(SVSFPurgeBeforeSpeak.0 | SVSFlagsAsync.0 | SVSFIsNotXML.0);
+                        let _ = voice.Speak(&BSTR::new(), flags);
+                    }
+                    Cmd::Speak { text, interrupt, current } => {
+                        let mut raw_flags = SVSFlagsAsync.0 | SVSFIsNotXML.0;
+                        if interrupt {
+                            raw_flags |= SVSFPurgeBeforeSpeak.0;
+                        }
+                        let mut interrupted = false;
+                        if voice.Speak(&BSTR::from(text.as_str()), SpeechVoiceSpeakFlags(raw_flags)).is_ok() {
+                            loop {
+                                match rx.try_recv() {
+                                    Ok(next @ Cmd::Stop) | Ok(next @ Cmd::Speak { interrupt: true, .. }) => {
+                                        pending = Some(next);
+                                        interrupted = true;
+                                        break;
+                                    }
+                                    Ok(next) => {
+                                        pending = Some(next);
+                                    }
+                                    Err(mpsc::TryRecvError::Disconnected) => return,
+                                    Err(mpsc::TryRecvError::Empty) => {}
+                                }
+                                match voice.WaitUntilDone(100) {
+                                    Ok(done) if done.as_bool() => break,
+                                    Ok(_) => continue,
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                        if !interrupted
+                            && let Ok(mut c) = super::CURRENT.lock()
+                            && *c == current
+                        {
+                            *c = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn stop() {
+        if let Some(tx) = sender() {
+            let _ = tx.send(Cmd::Stop);
+        }
+    }
+
+    pub fn speak(text: String, interrupt: bool, current: Option<(Id, Id)>) {
+        if let Some(tx) = sender() {
+            let _ = tx.send(Cmd::Speak { text, interrupt, current });
+        }
+    }
 }
 
 fn sink_file(u: &Utterance) -> bool {
@@ -249,6 +354,12 @@ pub fn stop() {
     if sink_file(&Utterance { text: String::new(), interrupt: true }) || !output() {
         return;
     }
+    if phoenix_base::paths::is_sandboxed() {
+        return;
+    }
+    #[cfg(windows)]
+    win_tts::stop();
+    #[cfg(not(windows))]
     if let Some(mut c) = spd(&["-C"]) {
         std::thread::spawn(move || {
             let _ = c.wait();
@@ -273,22 +384,30 @@ pub fn speak(text: String, interrupt: bool, current: Option<(Id, Id)>) {
     if sink_file(&u) || !output() {
         return;
     }
-    let lang = language();
-    std::thread::spawn(move || {
-        if u.interrupt
-            && let Some(mut c) = spd(&["-C"])
-        {
-            let _ = c.wait();
-        }
-        if let Some(mut c) = spd(&["-w", "-l", lang, "--", u.text.as_str()]) {
-            let _ = c.wait();
-        }
-        if let Ok(mut c) = CURRENT.lock()
-            && *c == current
-        {
-            *c = None;
-        }
-    });
+    if phoenix_base::paths::is_sandboxed() {
+        return;
+    }
+    #[cfg(windows)]
+    win_tts::speak(u.text, u.interrupt, current);
+    #[cfg(not(windows))]
+    {
+        let lang = language();
+        std::thread::spawn(move || {
+            if u.interrupt
+                && let Some(mut c) = spd(&["-C"])
+            {
+                let _ = c.wait();
+            }
+            if let Some(mut c) = spd(&["-w", "-l", lang, "--", u.text.as_str()]) {
+                let _ = c.wait();
+            }
+            if let Ok(mut c) = CURRENT.lock()
+                && *c == current
+            {
+                *c = None;
+            }
+        });
+    }
 }
 
 pub fn on_channel_select(channel: Option<Id>) {

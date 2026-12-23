@@ -81,6 +81,60 @@ impl Scanner {
         self.seen = next;
         self.seen.values().filter(|h| **h).count()
     }
+
+    #[cfg(windows)]
+    pub fn count_windows(&mut self) -> usize {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+        use windows::core::PWSTR;
+
+        if self.passes.is_multiple_of(FULL_EVERY) {
+            self.seen.clear();
+        }
+        self.passes = self.passes.wrapping_add(1);
+        let mut next = std::collections::HashMap::with_capacity(self.seen.len());
+        // SAFETY: snapshot handle and opened process handles are checked and closed before returning.
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                self.seen.clear();
+                return 0;
+            };
+            let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            if Process32FirstW(snap, &mut pe).is_ok() {
+                let mut buf = vec![0u16; 1024];
+                loop {
+                    let pid = pe.th32ProcessID;
+                    let hit = match self.seen.get(&pid) {
+                        Some(h) => *h,
+                        None => {
+                            let end = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+                            let name = String::from_utf16_lossy(&pe.szExeFile[..end]);
+                            if is_streamer_tool(&name) {
+                                true
+                            } else if let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                                let mut len = buf.len() as u32;
+                                let full = QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+                                    .ok()
+                                    .map(|()| String::from_utf16_lossy(&buf[..len as usize]));
+                                let _ = CloseHandle(proc);
+                                full.is_some_and(|p| is_streamer_tool(&p))
+                            } else {
+                                false
+                            }
+                        }
+                    };
+                    next.insert(pid, hit);
+                    if Process32NextW(snap, &mut pe).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+        }
+        self.seen = next;
+        self.seen.values().filter(|h| **h).count()
+    }
 }
 
 const FULL_EVERY: u32 = 12;
@@ -186,7 +240,7 @@ pub fn notice<H: StreamerHost>(app: &H, cx: &mut Context<H>) -> Option<AnyElemen
 }
 
 pub fn watch<H: StreamerHost>(app: WeakEntity<H>, cx: &mut App) {
-    if !cfg!(target_os = "linux") || std::env::var_os("PHOENIX_NO_STREAMER_SCAN").is_some() {
+    if !cfg!(any(target_os = "linux", windows)) || std::env::var_os("PHOENIX_NO_STREAMER_SCAN").is_some() {
         return;
     }
     cx.spawn(async move |cx| {
@@ -201,7 +255,10 @@ pub fn watch<H: StreamerHost>(app: WeakEntity<H>, cx: &mut App) {
             let (s, count) = cx
                 .background_executor()
                 .spawn(async move {
+                    #[cfg(target_os = "linux")]
                     let n = scanner.count(Path::new("/proc"));
+                    #[cfg(windows)]
+                    let n = scanner.count_windows();
                     (scanner, n)
                 })
                 .await;
