@@ -216,7 +216,7 @@ impl FriendsHost for PhoenixApp {
     }
 
     fn now() -> i64 {
-        crate::mock::now()
+        crate::demo_account::now()
     }
 
     fn since_short(start_ms: i64, now_s: i64) -> String {

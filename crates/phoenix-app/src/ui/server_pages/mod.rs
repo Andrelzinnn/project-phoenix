@@ -1,3 +1,4 @@
+#[cfg(any(test, feature = "mock"))]
 pub mod mock;
 
 pub use phoenix_server_pages_ui::*;

@@ -37,9 +37,13 @@ pub use phoenix_model::member_index;
 pub use phoenix_media as media;
 pub use phoenix_base::memory;
 pub mod demo_account;
+#[cfg(any(test, feature = "mock"))]
 pub use phoenix_mock::demo_media;
+#[cfg(any(test, feature = "mock"))]
 pub use phoenix_mock as mock;
+#[cfg(any(test, feature = "mock"))]
 pub use phoenix_mock::showcase as mock_showcase;
+#[cfg(any(test, feature = "mock"))]
 pub use phoenix_mock::stage as mock_stage;
 pub mod model;
 pub mod notifications;

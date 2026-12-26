@@ -3,6 +3,7 @@ pub mod channel;
 pub mod exec;
 pub mod guard;
 pub mod message;
+#[cfg(any(test, feature = "mock"))]
 pub mod mock;
 pub mod pins;
 pub mod stream_request;

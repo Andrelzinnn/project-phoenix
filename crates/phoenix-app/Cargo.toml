@@ -36,7 +36,7 @@ phoenix-i18n = { path = "../phoenix-i18n" }
 phoenix-inbox-ui = { path = "../phoenix-inbox-ui" }
 phoenix-login-ui = { path = "../phoenix-login-ui" }
 phoenix-media = { path = "../phoenix-media" }
-phoenix-mock = { path = "../phoenix-mock" }
+phoenix-mock = { path = "../phoenix-mock", optional = true }
 phoenix-model = { path = "../phoenix-model" }
 phoenix-menus-ui = { path = "../phoenix-menus-ui" }
 phoenix-nav-ui = { path = "../phoenix-nav-ui" }
@@ -65,10 +65,12 @@ notify = { version = "9", optional = true }
 
 [features]
 hot-reload = ["dep:notify", "phoenix-theme/hot-reload"]
-dev-tools = []
+mock = ["dep:phoenix-mock"]
+dev-tools = ["mock"]
 captcha-webview = ["phoenix-captcha/webview"]
 
 [dev-dependencies]
+phoenix-mock = { path = "../phoenix-mock" }
 phoenix-voice-session = { path = "../phoenix-voice-session", features = ["testing"] }
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 anyhow = "1"

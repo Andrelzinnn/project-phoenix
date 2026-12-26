@@ -1,3 +1,5 @@
+#[cfg(any(test, feature = "mock"))]
+mod enabled_impl {
 pub use phoenix_mock::demo_account::{DEV_ENV, ID, active, enabled_with, gated, saved_user, targets_for, user};
 use phoenix_chat_ui::history::HistoryHost as _;
 use phoenix_mock::demo_account::fresh_sink;
@@ -9,6 +11,10 @@ use gpui::Context;
 use crate::app::{PhoenixApp, Screen};
 use crate::backend::{Backend, Credentials};
 use crate::mock::MockBackend;
+
+pub fn now() -> i64 {
+    crate::mock::now()
+}
 
 struct Parked {
     real_id: u64,
@@ -200,3 +206,86 @@ impl PhoenixApp {
         cx.notify();
     }
 }
+}
+
+#[cfg(any(test, feature = "mock"))]
+pub use enabled_impl::*;
+
+#[cfg(not(any(test, feature = "mock")))]
+mod disabled_impl {
+    use crate::app::PhoenixApp;
+    use crate::backend::EventSink;
+    use crate::model::{Id, User};
+    use crate::saved_accounts::SavedAccount;
+
+    pub const ID: u64 = 1;
+    pub const DEV_ENV: &str = "PHX_DEV";
+    pub const BUILT: bool = false;
+
+    pub fn enabled() -> bool {
+        false
+    }
+
+    pub fn active() -> bool {
+        false
+    }
+
+    pub fn shown() -> bool {
+        false
+    }
+
+    pub fn start_offline() {}
+
+    pub fn parked_id() -> Option<u64> {
+        None
+    }
+
+    pub fn gated(sink: EventSink) -> EventSink {
+        sink
+    }
+
+    pub fn now() -> i64 {
+        chrono::Utc::now().timestamp()
+    }
+
+    pub fn saved_user(acct: &SavedAccount) -> User {
+        User {
+            id: Id(acct.id),
+            name: acct.username.clone().into(),
+            display_name: acct.display_name().to_owned().into(),
+            avatar: acct.avatar_ref(),
+            bot: false,
+            verified_bot: false,
+            tag: None,
+            tag_guild: None,
+            nameplate: None,
+            name_style: None,
+            decoration: None,
+            flags: 0,
+        }
+    }
+
+    pub fn targets(me: u64) -> Vec<User> {
+        crate::saved_accounts::load()
+            .iter()
+            .filter(|a| a.id != me && a.id != ID)
+            .map(saved_user)
+            .collect()
+    }
+
+    pub fn badge() -> gpui::Div {
+        gpui::div()
+    }
+
+    pub fn notice(_app: &PhoenixApp, _cx: &mut gpui::Context<PhoenixApp>) -> Option<gpui::AnyElement> {
+        None
+    }
+
+    impl PhoenixApp {
+        pub fn enter_demo(&mut self, _cx: &mut gpui::Context<Self>) {}
+        pub fn leave_demo(&mut self, _cx: &mut gpui::Context<Self>) {}
+    }
+}
+
+#[cfg(not(any(test, feature = "mock")))]
+pub use disabled_impl::*;

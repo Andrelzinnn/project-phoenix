@@ -13,7 +13,7 @@ name = "phoenix-mcp"
 path = "examples/phoenix-mcp.rs"
 
 [dev-dependencies]
-phoenix-app = { path = "../phoenix-app" }
+phoenix-app = { path = "../phoenix-app", features = ["mock"] }
 phoenix-api = { path = "../phoenix-api" }
 phoenix-captcha = { path = "../phoenix-captcha" }
 phoenix-profile-ui = { path = "../phoenix-profile-ui" }

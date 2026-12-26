@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use phoenix_app::{assets::Assets, backend::Backend, discord_backend::DiscordBackend, mock::MockBackend};
+use phoenix_app::{assets::Assets, backend::Backend, discord_backend::DiscordBackend};
+#[cfg(feature = "mock")]
+use phoenix_app::mock::MockBackend;
 
 fn main() {
     phoenix_app::perf::start();
@@ -15,6 +17,11 @@ fn main() {
     phoenix_app::perf::mark("prefs_loaded");
     phoenix_app::autostart::refresh();
     let mock = std::env::var("PHOENIX_MOCK").is_ok_and(|v| !v.is_empty() && v != "0");
+    #[cfg(not(feature = "mock"))]
+    if mock {
+        eprintln!("PHOENIX_MOCK requires building with --features mock");
+        std::process::exit(2);
+    }
     if phoenix_api::rest::guard::env_agent_session() {
         phoenix_app::discord_backend::NO_ACKS.store(true, std::sync::atomic::Ordering::Relaxed);
     } else if !mock {
@@ -63,9 +70,16 @@ fn main() {
         phoenix_app::notifications::go_live();
         phoenix_app::perf::mark("services_started");
         let backend: Arc<dyn Backend> = if mock {
-            phoenix_app::demo_account::start_offline();
-            cx.set_http_client(phoenix_app::demo_media::client());
-            Arc::new(MockBackend::new())
+            #[cfg(feature = "mock")]
+            {
+                phoenix_app::demo_account::start_offline();
+                cx.set_http_client(phoenix_app::demo_media::client());
+                Arc::new(MockBackend::new())
+            }
+            #[cfg(not(feature = "mock"))]
+            {
+                unreachable!("PHOENIX_MOCK already rejected above");
+            }
         } else {
             let b = DiscordBackend::new();
             cx.set_http_client(Arc::new(phoenix_app::media::cache::CachingHttpClient::new(b.http_client())));

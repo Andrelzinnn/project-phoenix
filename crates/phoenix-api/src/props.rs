@@ -83,8 +83,58 @@ fn env_or(key: &str, fallback: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| fallback.to_owned())
 }
 
+pub fn format_windows_version(major: u32, minor: u32, build: u32) -> String {
+    format!("{major}.{minor}.{build}")
+}
+
+#[cfg(windows)]
+fn windows_os_version() -> Option<String> {
+    #[repr(C)]
+    struct RtlOsVersionInfoW {
+        dw_os_version_info_size: u32,
+        dw_major_version: u32,
+        dw_minor_version: u32,
+        dw_build_number: u32,
+        dw_platform_id: u32,
+        sz_csd_version: [u16; 128],
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(lp_version_information: *mut RtlOsVersionInfoW) -> i32;
+    }
+
+    let mut info = RtlOsVersionInfoW {
+        dw_os_version_info_size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
+        dw_major_version: 0,
+        dw_minor_version: 0,
+        dw_build_number: 0,
+        dw_platform_id: 0,
+        sz_csd_version: [0; 128],
+    };
+    let status = unsafe { RtlGetVersion(&mut info) };
+    (status == 0).then(|| format_windows_version(info.dw_major_version, info.dw_minor_version, info.dw_build_number))
+}
+
 pub fn os_release() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_owned()).unwrap_or_default()
+    #[cfg(windows)]
+    {
+        return windows_os_version().unwrap_or_default();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_owned()).unwrap_or_default()
+    }
 }
 
 pub fn pretty_name(os_release: &str) -> Option<String> {
@@ -339,5 +389,13 @@ mod tests {
         assert_eq!(pretty_name("PRETTY_NAME=Arch\n").as_deref(), Some("Arch"));
         assert_eq!(pretty_name("PRETTY_NAME=\"\"\n"), None);
         assert_eq!(pretty_name("ID=x\n"), None);
+    }
+
+    #[test]
+    fn windows_version_formatting_and_linux_os_release() {
+        assert_eq!(format_windows_version(10, 0, 22631), "10.0.22631");
+        assert_eq!(format_windows_version(10, 0, 19045), "10.0.19045");
+        #[cfg(target_os = "linux")]
+        assert!(!os_release().is_empty());
     }
 }

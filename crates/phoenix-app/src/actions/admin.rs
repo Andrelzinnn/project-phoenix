@@ -12,6 +12,7 @@ use crate::{
 };
 
 pub use phoenix_modals_ui::host::sf;
+#[cfg(any(test, feature = "mock"))]
 pub use phoenix_mock::admin_mock::{mock_reply};
 pub use phoenix_backend::reducers::guild_admin::{incident_active, lockdown, new_kind};
 

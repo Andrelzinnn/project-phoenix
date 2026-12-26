@@ -348,7 +348,7 @@ Line counts are lines of Rust under each crate's `src/` (or the whole crate when
 
 Talks to Discord as a user account: REST client with per-route rate limiting and backoff, the main gateway (zlib/zstd transport, events, commands), the wire models and an in-memory cache. Knows nothing about GPUI.
 
-About 20,961 lines.
+About 21,032 lines.
 
 **Contents**
 
@@ -360,7 +360,7 @@ Depends on: no Phoenix crate. Used by: `phoenix-actions`, `phoenix-app`, `phoeni
 
 Voice and video transport: voice gateway v8, UDP and RTP, transport encryption, codec negotiation, DAVE end-to-end encryption, screen capture and the push-to-talk hotkey. No UI and no app types.
 
-About 15,127 lines.
+About 16,398 lines.
 
 **Contents**
 
@@ -372,7 +372,7 @@ Depends on: no Phoenix crate. Used by: `phoenix-app`, `phoenix-backend`, `phoeni
 
 Low-level services shared by every other crate: data paths, logging, perf probes, memory and idle tracking, and the effective preferences (`prefs`) read across the UI.
 
-About 1,451 lines.
+About 1,478 lines.
 
 **Contents**
 
@@ -420,7 +420,7 @@ Depends on: `phoenix-base`, `phoenix-i18n`. Used by: `phoenix-app`, `phoenix-bac
 
 Text pipeline: Discord markdown parsing, rich text layout, emoji tables and sequences, fonts, and search highlighting.
 
-About 9,876 lines.
+About 9,891 lines.
 
 **Contents**
 
@@ -432,7 +432,7 @@ Depends on: `phoenix-api`, `phoenix-base`, `phoenix-i18n`, `phoenix-model`, `pho
 
 The contract between the UI and Discord: the `Backend` trait and `AppEvent` enum, state slices kept by the app, pure reducers, and the shared data types used as component props.
 
-About 9,173 lines.
+About 9,186 lines.
 
 **Contents**
 
@@ -444,7 +444,7 @@ Depends on: `phoenix-api`, `phoenix-base`, `phoenix-i18n`, `phoenix-model`, `pho
 
 Loading and caching media: images, animated GIF and Lottie stickers, emoji images, video and audio files, frame timing and an LRU cache. Also the yt-dlp bridge for embeds.
 
-About 3,946 lines.
+About 3,945 lines.
 
 **Contents**
 
@@ -456,7 +456,7 @@ Depends on: `phoenix-api`, `phoenix-base`, `phoenix-model`, `phoenix-text`, `pho
 
 The real Discord implementation of `Backend`: drives phoenix-api and phoenix-voice, keeps the message store and caches, converts gateway events into `AppEvent`s and executes UI actions and commands.
 
-About 13,179 lines.
+About 13,336 lines.
 
 **Contents**
 
@@ -498,7 +498,7 @@ Depends on: `phoenix-base`, `phoenix-i18n`, `phoenix-media`, `phoenix-model`, `p
 
 A call as the app sees it: joins phoenix-voice to the backend, runs the audio/video pipelines and screen share, and stores voice preferences.
 
-About 2,991 lines.
+About 3,021 lines.
 
 **Contents**
 
@@ -552,7 +552,7 @@ Depends on: `phoenix-api`, `phoenix-i18n`, `phoenix-theme`, `phoenix-ui-kit`. Us
 
 Desktop platform glue. App state is reached only through the `DesktopHost` trait (`host.rs`), which `phoenix-app` implements in `desktop_host.rs`.
 
-About 9,535 lines.
+About 10,041 lines.
 
 Depends on: `phoenix-api`, `phoenix-backend`, `phoenix-base`, `phoenix-i18n`, `phoenix-model`, `phoenix-text`, `phoenix-theme`, `phoenix-voice`, `phoenix-voice-session`. Used by: `phoenix-app`, `phoenix-modals-ui`, `phoenix-settings-ui`, `phoenix-shell-ui`, `phoenix-voice-ui`. [README](../crates/phoenix-desktop/README.md)
 
@@ -744,7 +744,7 @@ Depends on: `phoenix-api`, `phoenix-backend`, `phoenix-base`, `phoenix-host`, `p
 
 Voice and call UI components: call view layout, call toasts, activities, Go Live, voice effects and the voice panel pieces (icons, layout box, speaking rings, connection and privacy popout bodies).
 
-About 12,338 lines.
+About 12,378 lines.
 
 **Contents**
 
@@ -782,7 +782,7 @@ Depends on: `phoenix-api`, `phoenix-backend`, `phoenix-base`, `phoenix-desktop`,
 
 Chat view components: message rows, reactions and burst reactions, replies, forwards, spoilers, files and upload previews, video player, voice messages, composer pieces, skeletons, the chat state and the unread and mention pills of the channel list (`channel_unread_bar.rs`, generic over `host::UnreadBarHost`).
 
-About 38,411 lines.
+About 38,415 lines.
 
 **Contents**
 
@@ -892,7 +892,7 @@ Depends on: `phoenix-base`, `phoenix-chat-ui`, `phoenix-i18n`, `phoenix-text`. U
 
 Context menus and member list pieces that do not need `PhoenixApp`.
 
-About 2,471 lines.
+About 2,481 lines.
 
 **Contents**
 
@@ -944,7 +944,7 @@ Depends on: `phoenix-actions`, `phoenix-backend`, `phoenix-chat-ui`, `phoenix-ho
 
 Profile popouts, panels and editor pieces: bio, notes, games, profile backgrounds and effects.
 
-About 11,376 lines.
+About 11,379 lines.
 
 **Contents**
 
@@ -958,7 +958,7 @@ Depends on: `phoenix-backend`, `phoenix-base`, `phoenix-chat-ui`, `phoenix-home-
 
 The desktop application and the only binary: `PhoenixApp`, the window, `AppHost` implementation, event handling and render root, plus every UI module not yet moved to a feature crate (see docs/REFACTOR_PLAN.md).
 
-About 26,295 lines.
+About 26,701 lines.
 
 **Contents**
 

@@ -83,7 +83,7 @@ impl MembersHost for PhoenixApp {
             .is_some_and(|ch| ch.kind == crate::model::ChannelKind::Forum && !self.backend.is_media_channel(ch.id));
         !forum && self.backend.activity_feed_enabled(g)
     }
-    fn now_secs() -> i64 { crate::mock::now() }
+    fn now_secs() -> i64 { crate::demo_account::now() }
     fn ago(created: i64, now: i64) -> SharedString { crate::ui::settings::profile_activity::ago(created, now) }
     fn note_row_anchor(user: Id, bounds: gpui::Bounds<Pixels>) { crate::ui::profile::note_row_anchor(user, bounds) }
     fn notify_members(entity: &Entity<Self>, cx: &mut App) { crate::ui::region::notify_members(entity, cx) }
