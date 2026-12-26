@@ -1,6 +1,6 @@
 pub use phoenix_desktop::diagnostics::*;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = phoenix_desktop::updater::CURRENT_VERSION;
 pub const COMMIT: &str = env!("PHOENIX_COMMIT");
 
 pub fn version_line() -> String {

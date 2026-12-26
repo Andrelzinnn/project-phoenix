@@ -555,9 +555,9 @@ fn updates_section<H: PagesHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
     let status = updater::status();
     let beta = app.prefs().local.beta_channel;
     let status_text: SharedString = match &status {
-        UpdateStatus::Idle => format!("Discord Phoenix v{}", env!("CARGO_PKG_VERSION")).into(),
+        UpdateStatus::Idle => format!("Discord Phoenix v{}", updater::CURRENT_VERSION).into(),
         UpdateStatus::Checking => phoenix_i18n::t!("update.checking"),
-        UpdateStatus::UpToDate => format!("{} (v{})", phoenix_i18n::t!("update.up_to_date"), env!("CARGO_PKG_VERSION")).into(),
+        UpdateStatus::UpToDate => format!("{} (v{})", phoenix_i18n::t!("update.up_to_date"), updater::CURRENT_VERSION).into(),
         UpdateStatus::Available(r)
         | UpdateStatus::Downloading { release: r, .. }
         | UpdateStatus::Verifying(r)

@@ -88,6 +88,8 @@ jobs:
             cmake pkg-config libfuse2 file patchelf libwayland-egl1 libwayland-cursor0
       - uses: Swatinem/rust-cache@v2.9.3
       - name: Build release binary
+        env:
+          PHOENIX_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
         run: cargo build --release --locked -p phoenix-app --bin "${BIN}"
       - name: Package tar.gz, .deb and AppImage
         run: packaging/linux/package.sh "${{ needs.prepare.outputs.version }}" "target/release/${BIN}" dist
@@ -107,6 +109,8 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2.9.3
       - name: Build release binary
+        env:
+          PHOENIX_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
         run: cargo build --release --locked -p phoenix-app --bin "${{ env.BIN }}" --target x86_64-pc-windows-msvc
       - name: Package .zip and standalone .exe
         shell: pwsh
@@ -143,9 +147,12 @@ jobs:
         with:
           key: macos-universal
       - name: Build aarch64-apple-darwin
+        env:
+          PHOENIX_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
         run: cargo build --release --locked -p phoenix-app --bin "${BIN}" --target aarch64-apple-darwin
       - name: Build x86_64-apple-darwin
         env:
+          PHOENIX_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
           CFLAGS: "-arch x86_64"
           CXXFLAGS: "-arch x86_64"
           LDFLAGS: "-arch x86_64"

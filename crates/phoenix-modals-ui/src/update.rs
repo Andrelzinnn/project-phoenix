@@ -133,7 +133,7 @@ pub fn render<H: UpdateHost>(cx: &mut Context<H>) -> AnyElement {
         return card(460., t!("update.modal_title"), None, body.into_any_element(), None, cx);
     };
 
-    let current = env!("CARGO_PKG_VERSION");
+    let current = updater::CURRENT_VERSION;
     let size_part = release
         .asset
         .as_ref()

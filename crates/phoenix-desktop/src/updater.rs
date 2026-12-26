@@ -17,6 +17,11 @@ pub const DEFAULT_REPO: &str = "Andrelzinnn/project-phoenix";
 pub const REPO_ENV: &str = "PHOENIX_UPDATE_REPO";
 pub const RELEASES_API_URL: &str = "https://api.github.com/repos/Andrelzinnn/project-phoenix/releases";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/Andrelzinnn/project-phoenix/releases";
+pub const CURRENT_VERSION: &str = env!("PHOENIX_BUILD_VERSION");
+
+pub fn current_version() -> &'static str {
+    CURRENT_VERSION
+}
 
 pub fn urls_for_repo(raw: Option<&str>) -> (String, String) {
     let valid_part = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
@@ -108,7 +113,9 @@ impl SemVer {
     }
 
     pub fn current() -> Self {
-        Self::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Self { major: 0, minor: 0, patch: 0, pre: None })
+        Self::parse(CURRENT_VERSION)
+            .or_else(|| Self::parse(env!("CARGO_PKG_VERSION")))
+            .unwrap_or(Self { major: 0, minor: 0, patch: 0, pre: None })
     }
 
     pub fn is_prerelease(&self) -> bool {
@@ -406,7 +413,7 @@ pub fn set_mock_available(release: ReleaseInfo) {
 
 pub fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent(format!("Discord-Phoenix/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("Discord-Phoenix/{CURRENT_VERSION}"))
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| e.to_string())
@@ -510,7 +517,7 @@ pub fn download_and_install(release: ReleaseInfo, on_change: Arc<dyn Fn() + Send
             let part_path = dir.join(format!("{}.part", asset.name));
             let final_path = dir.join(&asset.name);
             let client = reqwest::Client::builder()
-                .user_agent(format!("Discord-Phoenix/{}", env!("CARGO_PKG_VERSION")))
+                .user_agent(format!("Discord-Phoenix/{CURRENT_VERSION}"))
                 .timeout(Duration::from_secs(300))
                 .build()
                 .map_err(|e| e.to_string())?;
@@ -764,6 +771,24 @@ mod tests {
         assert!(SemVer::current() >= v("0.1.0-beta.3.3"));
         let json = r#"[{"tag_name":"v0.1.0-beta.3.2","draft":false,"prerelease":true,"body":"","html_url":"https://example/b332","assets":[]}]"#;
         assert!(parse_releases_json(json, &v("0.1.0-beta.3.3"), true, Platform::LinuxAppImage).is_none());
+    }
+
+    #[test]
+    fn daily_prerelease_does_not_downgrade_or_self_update() {
+        let v = |s: &str| SemVer::parse(s).unwrap();
+        assert!(v("0.1.0-beta.3.3-daily.4") > v("0.1.0-beta.3.3-daily.2"));
+        assert!(v("0.1.0-beta.3.3-daily.4") > v("0.1.0-beta.3.3"));
+        let current = v("0.1.0-beta.3.3-daily.4");
+        let same_and_older = r#"[
+            {"tag_name":"v0.1.0-beta.3.3-daily.2","draft":false,"prerelease":true,"body":"","html_url":"https://example/d2","assets":[]},
+            {"tag_name":"v0.1.0-beta.3.3-daily.4","draft":false,"prerelease":true,"body":"","html_url":"https://example/d4","assets":[]}
+        ]"#;
+        assert!(parse_releases_json(same_and_older, &current, true, Platform::LinuxTarGz).is_none());
+        let newer = r#"[
+            {"tag_name":"v0.1.0-beta.3.3-daily.4","draft":false,"prerelease":true,"body":"","html_url":"https://example/d4","assets":[]},
+            {"tag_name":"v0.1.0-beta.3.3-daily.5","draft":false,"prerelease":true,"body":"","html_url":"https://example/d5","assets":[]}
+        ]"#;
+        assert_eq!(parse_releases_json(newer, &current, true, Platform::LinuxTarGz).unwrap().tag, "v0.1.0-beta.3.3-daily.5");
     }
 
     #[test]
