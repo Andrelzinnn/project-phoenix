@@ -69,8 +69,12 @@ pub fn client() -> Client {
 
 #[cfg(feature = "chrome-tls")]
 pub fn builder() -> ClientBuilder {
+    // Cloudflare WAF (discord.com code 40333) rejects wreq-util's Chrome132+
+    // TLS fingerprint (tls_options!(7, CURVES_3), which enables
+    // alps_use_new_codepoint(true)); Chrome131 shares the same HTTP/2 options
+    // and curves (X25519MLKEM768) without triggering the block.
     let emulation = wreq_util::Emulation::builder()
-        .profile(wreq_util::Profile::Chrome149)
+        .profile(wreq_util::Profile::Chrome131)
         .platform(wreq_util::Platform::Linux)
         .headers(false)
         .build();
