@@ -34,7 +34,7 @@ impl BotHost for PhoenixApp {
     }
 
     fn bot_member_since(&self, uid: Id, guild: Option<Id>) -> Option<Div> {
-        self.people.profiles.get(&uid).map(|p| crate::ui::profile::member_since_row(self, p, guild))
+        self.people.profiles.get(&uid).map(|p| crate::ui::profile::member_since_row(self, p.for_guild(guild), guild))
     }
 
     fn bot_streamer_hides_info(&self) -> bool {

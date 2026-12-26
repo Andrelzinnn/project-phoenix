@@ -44,7 +44,16 @@ impl Message {
     }
 }
 
-const WEB_HOSTS: [&str; 6] = ["discord.com", "www.discord.com", "ptb.discord.com", "canary.discord.com", "discordapp.com", "www.discordapp.com"];
+const WEB_HOSTS: [&str; 8] = [
+    "discord.com",
+    "www.discord.com",
+    "ptb.discord.com",
+    "canary.discord.com",
+    "discordapp.com",
+    "www.discordapp.com",
+    "ptb.discordapp.com",
+    "canary.discordapp.com",
+];
 const INVITE_HOSTS: [&str; 2] = ["discord.gg", "www.discord.gg"];
 const TEMPLATE_HOSTS: [&str; 2] = ["discord.new", "www.discord.new"];
 
@@ -211,6 +220,8 @@ mod tests {
         assert_eq!(parse("https://discordapp.com/invite/old"), Some(Target::Invite { code: "old".into(), event: None }));
         assert_eq!(parse("https://discord.com/channels/1/2/3"), ch(Some(1), Some(2), Some(3)));
         assert_eq!(parse("https://canary.discord.com/channels/@me/9"), ch(None, Some(9), None));
+        assert_eq!(parse("https://canary.discordapp.com/channels/1/2/3"), ch(Some(1), Some(2), Some(3)));
+        assert_eq!(parse("https://ptb.discordapp.com/channels/1/2/3"), ch(Some(1), Some(2), Some(3)));
         assert_eq!(parse("https://discord.com/channels/1/2/notanid"), ch(Some(1), Some(2), None));
         assert_eq!(parse("https://discord.com/channels/1/2/threads/3"), ch(Some(1), Some(3), None));
         assert_eq!(parse("https://discord.com/channels/1/2/threads/3/4"), ch(Some(1), Some(3), Some(4)));

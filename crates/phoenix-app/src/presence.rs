@@ -52,6 +52,7 @@ pub struct People {
     pub popout: Option<Popout>,
     pub tag_popout: Option<TagPopout>,
     pub modal: Option<Id>,
+    pub modal_view_main: bool,
     pub status_picker: bool,
     pub custom_input: Option<Entity<InputState>>,
     pub custom_sub: Option<gpui::Subscription>,
@@ -127,6 +128,7 @@ impl People {
         self.popout = None;
         self.tag_popout = None;
         self.modal = None;
+        self.modal_view_main = false;
         self.status_picker = false;
         self.custom_sub = None;
         self.custom_input = None;

@@ -113,6 +113,19 @@ pub struct Profile {
     pub connections: Vec<Connection>,
     pub private: bool,
     pub popular_commands: Vec<Id>,
+    pub profile_guild: Option<Id>,
+    pub has_guild_profile: bool,
+    pub main_profile: Option<Box<Profile>>,
+}
+
+impl Profile {
+    pub fn for_guild(&self, guild: Option<Id>) -> &Self {
+        if guild.is_none() {
+            self.main_profile.as_deref().unwrap_or(self)
+        } else {
+            self
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -274,6 +274,29 @@ pub fn watch_stats(key: &str) -> Option<connection::ConnStats> {
     manager().state.lock().watches.get(key).map(|w| w.stats)
 }
 
+pub fn audio_diagnostics() -> phoenix_voice::audio::AudioDiagnostics {
+    let c = manager().control();
+    let mut d = c.diagnostics();
+    if d.chain.is_empty() {
+        let mut stages = Vec::new();
+        let krisp = c.noise_cancellation();
+        if c.echo_cancellation() {
+            stages.push("aec3");
+        }
+        if c.noise_suppression() && !krisp {
+            stages.push("webrtc-ns");
+        }
+        if krisp {
+            stages.push("rnnoise");
+        }
+        if c.agc() {
+            stages.push("agc2");
+        }
+        d.chain = if stages.is_empty() { "off".into() } else { stages.join("+") };
+    }
+    d
+}
+
 pub fn watching(key: &str) -> bool {
     manager().state.lock().watches.contains_key(key)
 }

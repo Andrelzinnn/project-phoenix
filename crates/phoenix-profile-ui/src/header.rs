@@ -23,12 +23,12 @@ pub trait HeaderHost: CardHost {
 pub fn info<H: HeaderHost>(app: &H, uid: Id, guild: Option<Id>) -> Info<'_> {
     let user_cow = app.member_user(guild, uid);
     let user = user_cow.as_deref();
-    let prof: Option<&Profile> = app.profile(uid);
+    let prof: Option<&Profile> = app.profile(uid).map(|p| p.for_guild(guild));
     let presence = app.presence_of(uid);
     let acts = app.activities(uid).unwrap_or_default();
     let custom = if uid == app.me().id { app.custom_status().cloned() } else { None }
         .or_else(|| acts.iter().find(|a| a.kind == ActivityKind::Custom).map(Activity::headline));
-    let nick = prof.and_then(|p| p.nick.clone()).or_else(|| guild.and_then(|g| app.list_nick(g, uid)));
+    let nick = guild.and_then(|g| prof.and_then(|p| p.nick.clone()).or_else(|| app.list_nick(g, uid)));
     let display = nick.or_else(|| user.map(|u| u.display_name.clone())).unwrap_or_else(|| phoenix_i18n::t!("common.unknown_user"));
     let username = user.map(|u| u.name.clone()).unwrap_or_default();
     let fallback_accent = match user.map(|u| &u.avatar) {
@@ -40,11 +40,14 @@ pub fn info<H: HeaderHost>(app: &H, uid: Id, guild: Option<Id>) -> Info<'_> {
         _ => None,
     };
     let accent = prof.and_then(|p| p.accent).or(avatar_colour).unwrap_or(fallback_accent);
-    let mut role_ids: Vec<Id> = prof
-        .map(|p| p.roles.clone())
-        .filter(|r| !r.is_empty())
-        .or_else(|| guild.and_then(|g| app.member_roles(g, uid)).map(<[Id]>::to_vec))
-        .unwrap_or_default();
+    let mut role_ids: Vec<Id> = if guild.is_some() {
+        prof.map(|p| p.roles.clone())
+            .filter(|r| !r.is_empty())
+            .or_else(|| guild.and_then(|g| app.member_roles(g, uid)).map(<[Id]>::to_vec))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let guild_roles = guild.map(|g| app.guild_roles(g));
     if let Some(gr) = guild_roles {
         role_ids.sort_by_key(|r| -gr.iter().find(|x| x.id == *r).map(|x| x.position).unwrap_or(0));

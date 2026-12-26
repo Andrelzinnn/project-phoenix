@@ -439,6 +439,10 @@ impl Processor {
         &self.chain
     }
 
+    pub fn chain_mut(&mut self) -> &mut InputChain {
+        &mut self.chain
+    }
+
     pub fn process(&mut self, control: &AudioControl, frame: &mut [f32]) -> (f32, bool) {
         let g = control.input_gain();
         if g != 1.0 {
@@ -489,6 +493,7 @@ fn encode_loop(
     let mut pending: Vec<f32> = Vec::with_capacity(FRAME_SAMPLES * 4);
     let log = std::env::var_os("PHOENIX_SOUND_LOG").is_some();
     let mut last_log = Instant::now();
+    let mut last_diag = Instant::now();
     let (mut sent, mut frames, mut in_db_sum) = (0u64, 0u64, 0f64);
     let mut silence = super::silence::SilenceWatch::new();
     while !stop.load(Ordering::Relaxed) {
@@ -519,28 +524,47 @@ fn encode_loop(
             };
             if out.send(msg).is_err() {
                 control.set_transmitting(false);
+                control.set_diagnostics(super::AudioDiagnostics::default());
                 return;
             }
-            if log && last_log.elapsed() >= Duration::from_secs(5) {
-                last_log = Instant::now();
+            let log_due = log && last_log.elapsed() >= Duration::from_secs(5);
+            let diag_due = last_diag.elapsed() >= Duration::from_secs(2);
+            if diag_due || log_due {
                 let c = proc.chain();
                 let st = c.stats();
-                eprintln!(
-                    "voice-proc: chain={} in_db={:.1} out_db={db:.1} open={sent}/{frames} cpu_avg_us={:.0} cpu_max_us={:.0} load={:.2}% latency_ms={:.1} render_blocks={} erle={:?}",
-                    c.settings().label(),
-                    in_db_sum / frames.max(1) as f64,
-                    st.avg_block_us(),
-                    st.max_block.as_secs_f64() * 1e6,
-                    st.load_pct(),
-                    c.latency_samples() as f64 * 1000.0 / RATE as f64,
-                    st.render_blocks,
-                    c.echo_return_loss_enhancement(),
-                );
-                (sent, frames, in_db_sum) = (0, 0, 0.0);
+                let chain_label = c.settings().label();
+                let avg_us = st.avg_block_us();
+                let max_us = st.max_block.as_secs_f64() * 1e6;
+                let load = st.load_pct();
+                let latency_ms = c.latency_samples() as f64 * 1000.0 / RATE as f64;
+                let erle = c.echo_return_loss_enhancement();
+                if diag_due {
+                    last_diag = Instant::now();
+                    control.set_diagnostics(super::AudioDiagnostics {
+                        chain: chain_label.clone(),
+                        avg_block_us: avg_us as f32,
+                        load_pct: load as f32,
+                        latency_ms: latency_ms as f32,
+                        erle_db: erle.map(|v| v as f32),
+                    });
+                }
+                if log_due {
+                    last_log = Instant::now();
+                    eprintln!(
+                        "voice-proc: chain={chain_label} in_db={:.1} out_db={db:.1} open={sent}/{frames} cpu_avg_us={avg_us:.0} cpu_max_us={max_us:.0} load={load:.2}% latency_ms={latency_ms:.1} render_blocks={} erle={erle:?}",
+                        in_db_sum / frames.max(1) as f64,
+                        st.render_blocks,
+                    );
+                    (sent, frames, in_db_sum) = (0, 0, 0.0);
+                }
+                if diag_due && (!log || log_due) {
+                    proc.chain_mut().reset_stats();
+                }
             }
         }
     }
     control.set_transmitting(false);
+    control.set_diagnostics(super::AudioDiagnostics::default());
 }
 
 pub struct MicTest {
@@ -786,5 +810,50 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         drop(capture_tx);
         encoder.join().unwrap();
+    }
+
+    #[test]
+    fn processor_respects_push_to_talk_and_release_delay() {
+        let control = AudioControl::default();
+        control.set_push_to_talk(true);
+        control.set_ptt_release_ms(40);
+        let mut proc = Processor::new(None, true);
+        let mut silence = vec![0.0f32; FRAME_SAMPLES];
+
+        assert!(!proc.process(&control, &mut silence).1);
+
+        control.set_ptt_pressed(true);
+        assert!(proc.process(&control, &mut silence).1);
+
+        control.set_ptt_pressed(false);
+        assert!(proc.process(&control, &mut silence).1);
+
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!proc.process(&control, &mut silence).1);
+    }
+
+    #[test]
+    fn processor_respects_manual_sensitivity_and_input_gain() {
+        let control = AudioControl::default();
+        control.set_gate(Some(-20.0));
+        control.set_input_gain(0.5);
+        let mut proc = Processor::new(None, true);
+
+        let mut quiet = vec![0.01f32; FRAME_SAMPLES];
+        let (db, open) = proc.process(&control, &mut quiet);
+        assert!(!open);
+        assert!(db < -40.0, "{db}");
+
+        let mut loud = vec![0.4f32; FRAME_SAMPLES];
+        let (db, open) = proc.process(&control, &mut loud);
+        assert!(open);
+        assert!((db - level_db(&vec![0.2f32; FRAME_SAMPLES])).abs() < 0.2, "{db}");
+        assert!((loud[0] - 0.2).abs() < 1e-6);
+
+        let mut drop_frame = vec![0.001f32; FRAME_SAMPLES];
+        for _ in 0..20 {
+            proc.process(&control, &mut drop_frame);
+        }
+        assert!(!proc.process(&control, &mut drop_frame).1);
     }
 }

@@ -408,6 +408,7 @@ pub trait ChatActionsHost: ChatStateHost {
             phoenix_voice_ui::call::set_chat_open(channel, true);
         }
         if self.selected_channel() != Some(channel) {
+            self.chat_mut().pending_jump = Some((channel, id));
             if vocal {
                 self.ca_open_channel_chat(channel, cx);
             } else {
@@ -437,7 +438,10 @@ pub trait ChatActionsHost: ChatStateHost {
         };
         let found = e.msgs.iter().position(|m| m.id == id);
         let pending = e.loading || !e.loaded_once;
-        let newer = e.msgs.first().is_some_and(|m| m.id.0 < id.0);
+        let inside_latest = !e.detached
+            && e.msgs.first().is_some_and(|m| m.id.0 < id.0)
+            && e.msgs.last().is_some_and(|m| m.id.0 >= id.0);
+        let newer_than_first = e.msgs.first().is_some_and(|m| m.id.0 < id.0);
         let reached_start = e.reached_start;
         let before = e.msgs.first().map(|m| m.id);
         if let Some(ix) = found {
@@ -451,14 +455,14 @@ pub trait ChatActionsHost: ChatStateHost {
             }
             return;
         }
-        if newer {
-            return;
-        }
         if pages == JUMP_MAX_PAGES {
+            if inside_latest {
+                return;
+            }
             self.ca_jump_around(channel, id, cx);
             return;
         }
-        if pages == 0 || reached_start {
+        if newer_than_first || pages == 0 || reached_start {
             return;
         }
         if let Some(e) = self.messages_mut().get_mut(&channel) {

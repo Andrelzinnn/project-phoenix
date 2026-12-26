@@ -297,30 +297,57 @@ pub fn profile_from_api(p: &phoenix_api::rest::profile::UserProfile, note: Strin
     let guild_banner = p.guild_member_profile.as_ref().and_then(|g| Some((g.guild_id?, g.banner.clone()?))).map(|(g, h)| {
         SharedString::from(format!("https://cdn.discordapp.com/guilds/{}/users/{}/banners/{h}.{}?size=600", g.0, u.id, ext(&h)))
     });
-    let banner = guild_banner.or_else(|| {
-        p.user_profile
-            .as_ref()
-            .and_then(|g| g.banner.clone())
-            .or_else(|| u.banner.clone())
-            .map(|h| SharedString::from(format!("https://cdn.discordapp.com/banners/{}/{h}.{}?size=600", u.id, ext(&h))))
-    });
+    let main_banner = p
+        .user_profile
+        .as_ref()
+        .and_then(|g| g.banner.clone())
+        .or_else(|| u.banner.clone())
+        .map(|h| SharedString::from(format!("https://cdn.discordapp.com/banners/{}/{h}.{}?size=600", u.id, ext(&h))));
+    let banner = guild_banner.clone().or_else(|| main_banner.clone());
     let decoration = u
         .avatar_decoration_data
         .as_ref()
         .and_then(phoenix_model::deco::url);
-    let accent = p
+    let main_accent = p
         .user_profile
         .as_ref()
         .and_then(|x| x.theme_colors.as_ref().and_then(|t| t.first().copied()).or(x.accent_color))
         .or(u.accent_color);
+    let accent = p
+        .guild_member_profile
+        .as_ref()
+        .and_then(|x| x.theme_colors.as_ref().and_then(|t| t.first().copied()).or(x.accent_color))
+        .or(main_accent);
     let gm = p.guild_member.as_ref();
+    let main_fx = p
+        .user_profile
+        .as_ref()
+        .map(|m| phoenix_backend::types::collectibles::applied_skus(&m.collectibles))
+        .unwrap_or_default();
     let fx = [p.guild_member_profile.as_ref(), p.user_profile.as_ref()]
         .into_iter()
         .flatten()
         .map(|m| phoenix_backend::types::collectibles::applied_skus(&m.collectibles))
         .find(|f| f.0.is_some() || f.1.is_some())
         .unwrap_or_default();
-    Profile {
+    let main_pronouns = p.user_profile.as_ref().map(|x| x.pronouns.as_str()).unwrap_or_default();
+    let main_bio = p.user_profile.as_ref().map(|x| x.bio.as_str()).unwrap_or_default();
+    let main_theme = p
+        .user_profile
+        .as_ref()
+        .and_then(|x| x.theme_colors.as_ref())
+        .and_then(|t| Some((*t.first()?, *t.get(1)?)));
+    let profile_guild = p.guild_member_profile.as_ref().and_then(|g| g.guild_id.map(|id| Id(id.0)));
+    let has_guild_profile = guild_banner.is_some()
+        || gm.is_some_and(|m| m.nick.is_some() || m.avatar.is_some())
+        || p.guild_member_profile.as_ref().is_some_and(|g| {
+            !g.bio.is_empty()
+                || !g.pronouns.is_empty()
+                || g.theme_colors.is_some()
+                || g.accent_color.is_some()
+                || phoenix_backend::types::collectibles::applied_skus(&g.collectibles) != (None, None)
+        });
+    let mut prof = Profile {
         user: Id(u.id.0),
         banner,
         accent,
@@ -364,7 +391,29 @@ pub fn profile_from_api(p: &phoenix_api::rest::profile::UserProfile, note: Strin
         connections: parse_connections(p.extra.get("connected_accounts")),
         private: p.extra.get("private").and_then(Value::as_bool).unwrap_or(false),
         popular_commands: popular_commands(&p.extra),
+        profile_guild,
+        has_guild_profile,
+        main_profile: None,
+    };
+    if profile_guild.is_some() || gm.is_some() {
+        prof.main_profile = Some(Box::new(Profile {
+            banner: main_banner,
+            accent: main_accent,
+            pronouns: main_pronouns.to_owned().into(),
+            bio: main_bio.to_owned().into(),
+            roles: Vec::new(),
+            nick: None,
+            joined: None,
+            theme: main_theme,
+            effect_sku: main_fx.0,
+            frame_sku: main_fx.1,
+            profile_guild: None,
+            has_guild_profile: false,
+            main_profile: None,
+            ..prof.clone()
+        }));
     }
+    prof
 }
 
 pub fn popular_commands(extra: &serde_json::Map<String, Value>) -> Vec<Id> {
@@ -582,5 +631,49 @@ mod tests {
         .unwrap();
         assert_eq!(b.image.as_deref(), Some("https://cdn.example.com/art.png"));
         assert_eq!(b.small_image.as_deref(), Some("https://i.scdn.co/image/xy99"));
+    }
+
+    #[test]
+    fn profile_from_api_keeps_main_and_guild_profiles_separate() {
+        let p: phoenix_api::rest::profile::UserProfile = serde_json::from_value(json!({
+            "user": {"id": "42", "username": "alice"},
+            "user_profile": {
+                "bio": "global bio",
+                "pronouns": "she/her",
+                "banner": "main_hash",
+                "theme_colors": [1, 2]
+            },
+            "guild_member": {
+                "nick": "Server Alice",
+                "roles": ["77"],
+                "joined_at": "2024-01-01T00:00:00+00:00"
+            },
+            "guild_member_profile": {
+                "guild_id": "99",
+                "bio": "server bio",
+                "pronouns": "they/them",
+                "banner": "guild_hash",
+                "theme_colors": [3, 4]
+            }
+        }))
+        .unwrap();
+        let prof = profile_from_api(&p, String::new());
+        assert!(prof.has_guild_profile);
+        assert_eq!(prof.profile_guild, Some(Id(99)));
+        let server = prof.for_guild(Some(Id(99)));
+        assert_eq!(server.bio.as_ref(), "server bio");
+        assert_eq!(server.pronouns.as_ref(), "they/them");
+        assert_eq!(server.nick.as_deref(), Some("Server Alice"));
+        assert_eq!(server.roles, vec![Id(77)]);
+        assert_eq!(server.theme, Some((3, 4)));
+        assert!(server.banner.as_deref().is_some_and(|b| b.contains("/guilds/99/users/42/banners/guild_hash.png")));
+
+        let main = prof.for_guild(None);
+        assert_eq!(main.bio.as_ref(), "global bio");
+        assert_eq!(main.pronouns.as_ref(), "she/her");
+        assert_eq!(main.nick, None);
+        assert!(main.roles.is_empty());
+        assert_eq!(main.theme, Some((1, 2)));
+        assert!(main.banner.as_deref().is_some_and(|b| b.contains("/banners/42/main_hash.png")));
     }
 }

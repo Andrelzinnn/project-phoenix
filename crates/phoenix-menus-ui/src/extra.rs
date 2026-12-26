@@ -52,7 +52,13 @@ pub fn mod_view_role_items<H: MenusHost>(host: &H, e: &Entity<H>, user: Id, guil
 pub fn profile_items<H: MenusHost>(host: &H, e: &Entity<H>, user: Id, guild: Option<Id>) -> Vec<MenuItem> {
     let me = user == host.me().id;
     let mut items = Vec::new();
-    items.push(act(e, phoenix_i18n::t!("profile.view_full"), move |a, _, cx| a.open_full_profile(user, cx)));
+    if let Some(viewing_main) = host.profile_modal_view_main(user) {
+        let key = if viewing_main { "profile.view_server_profile" } else { "profile.view_main_profile" };
+        items.push(act(e, phoenix_i18n::t!(key), move |a, _, cx| a.toggle_profile_modal_view_main(user, cx)));
+    } else if !host.profile_modal_open(user) {
+        items.push(act(e, phoenix_i18n::t!("profile.view_full"), move |a, _, cx| a.open_full_profile(user, cx)));
+    }
+    items.push(act(e, phoenix_i18n::t!("profile.share_profile"), move |a, _, cx| a.share_profile(user, cx)));
     let bot = host.cached_user(user).is_some_and(|u| u.bot);
     if !me && !bot {
         let invites: Vec<MenuItem> = host

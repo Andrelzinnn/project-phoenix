@@ -109,8 +109,21 @@ impl PhoenixApp {
         set_modal_tab(tab);
         crate::ui::profile_bot::set_tab(if tab == TAB_SERVERS { crate::ui::profile_bot::TAB_SERVERS } else { crate::ui::profile_bot::TAB_BIO });
         self.people.modal = Some(user);
-        crate::ui::dm_profile_panel::ensure_profile(self, user, cx);
+        self.people.modal_view_main = false;
+        crate::ui::dm_profile_panel::ensure_profile_for_guild(self, user, self.sel.guild, cx);
         cx.notify();
+    }
+
+    pub fn has_server_profile(&self, user: Id, guild: Id) -> bool {
+        self.people
+            .profiles
+            .get(&user)
+            .is_some_and(|p| p.has_guild_profile && p.profile_guild.is_none_or(|g| g == guild))
+            || self
+                .members
+                .get(&guild)
+                .and_then(|ms| ms.iter().find(|m| m.user == user))
+                .is_some_and(|m| m.nick.is_some() || m.avatar.is_some())
     }
 
     pub fn message_user(&mut self, user: Id, cx: &mut Context<Self>) {
@@ -174,6 +187,7 @@ pub fn overlays(app: &PhoenixApp, window: &mut Window, cx: &mut Context<PhoenixA
                 .into_any_element(),
         );
     }
+    let modal_guild = if app.people.modal_view_main { None } else { app.sel.guild };
     if let Some(u) = app.people.modal.filter(|u| app.users.get(u).is_some_and(|u| u.bot)) {
         let w = px(crate::ui::profile_bot::W).min(vp.width);
         let h = px(crate::ui::profile_bot::height(f32::from(vp.height)));
@@ -188,10 +202,10 @@ pub fn overlays(app: &PhoenixApp, window: &mut Window, cx: &mut Context<PhoenixA
                 .w(w)
                 .h(h)
                 .occlude()
-                .child(crate::ui::profile_bot::card(app, u, app.sel.guild, vp, cx)),
+                .child(crate::ui::profile_bot::card(app, u, modal_guild, vp, cx)),
         ));
     } else if let Some(u) = app.people.modal {
-        crate::ui::dm_profile_panel::ensure_profile(app, u, cx);
+        crate::ui::dm_profile_panel::ensure_profile_for_guild(app, u, modal_guild, cx);
         let b = modal_box(f32::from(vp.width), f32::from(vp.height), false);
         let (w, h) = (px(b.w), px(b.h));
         out.push(crate::ui::popout_motion::modal_card(
@@ -205,7 +219,7 @@ pub fn overlays(app: &PhoenixApp, window: &mut Window, cx: &mut Context<PhoenixA
                 .w(w)
                 .h(h)
                 .occlude()
-                .child(modal_card(app, u, app.sel.guild, vp, cx)),
+                .child(modal_card(app, u, modal_guild, vp, cx)),
         ));
     }
     if app.people.status_picker {
@@ -341,5 +355,91 @@ impl HeaderHost for PhoenixApp {
 
     fn open_tag_popout(&mut self, guild: Id, tag: SharedString, badge: Option<SharedString>, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         PhoenixApp::open_tag_popout(self, guild, tag, badge, pos, window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::{app::PhoenixApp, backend::Backend, mock::MockBackend, presence::Profile};
+
+    #[gpui::test]
+    fn profile_modal_toggles_between_server_and_main_profile_and_shares(cx: &mut gpui::TestAppContext) {
+        use phoenix_menus_ui::{extra::profile_items, host::MenusHost as _};
+
+        let backend = Arc::new(MockBackend::synchronous());
+        let ready = futures::executor::block_on(backend.login(crate::backend::Credentials::Token("x".into()))).unwrap();
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|w, cx| PhoenixApp::new(backend.clone(), w, cx));
+        window
+            .update(cx, |app, _, cx| {
+                app.apply_ready(ready, cx);
+                let g = app.guilds[0].id;
+                app.select_guild(Some(g), cx);
+                let uid = crate::model::Id(999_001);
+                app.users.insert(
+                    uid,
+                    crate::model::User {
+                        id: uid,
+                        name: "alice".into(),
+                        display_name: "Global Alice".into(),
+                        avatar: crate::model::ImageRef::Default(0),
+                        bot: false,
+                        verified_bot: false,
+                        tag: None,
+                        tag_guild: None,
+                        nameplate: None,
+                        name_style: None,
+                        decoration: None,
+                        flags: 0,
+                    },
+                );
+                let global_name = app.users[&uid].display_name.clone();
+                let main_prof = Profile {
+                    user: uid,
+                    bio: "Main bio".into(),
+                    ..Default::default()
+                };
+                let server_prof = Profile {
+                    user: uid,
+                    nick: Some("Server Nick".into()),
+                    bio: "Server bio".into(),
+                    profile_guild: Some(g),
+                    has_guild_profile: true,
+                    main_profile: Some(Box::new(main_prof)),
+                    ..Default::default()
+                };
+                app.people.profiles.insert(uid, server_prof);
+                app.open_profile_modal(uid, cx);
+                assert!(app.has_server_profile(uid, g));
+                assert_eq!(app.profile_modal_view_main(uid), Some(false));
+
+                let e = cx.entity();
+                let labels = |a: &PhoenixApp| -> Vec<String> {
+                    profile_items(a, &e, uid, Some(g))
+                        .into_iter()
+                        .filter_map(|it| match it {
+                            crate::ui::context_menu::MenuItem::Action { label, .. } => Some(label.to_string()),
+                            _ => None,
+                        })
+                        .collect()
+                };
+                let initial = labels(app);
+                assert!(initial.iter().any(|l| l == "View Main Profile"), "{initial:?}");
+                assert!(initial.iter().any(|l| l == "Share Profile"), "{initial:?}");
+                let server_info = super::info(app, uid, Some(g));
+                assert_eq!(server_info.display.as_ref(), "Server Nick");
+                assert_eq!(server_info.prof.unwrap().bio.as_ref(), "Server bio");
+
+                app.toggle_profile_modal_view_main(uid, cx);
+                assert_eq!(app.profile_modal_view_main(uid), Some(true));
+                let toggled = labels(app);
+                assert!(toggled.iter().any(|l| l == "View Per-server Profile"), "{toggled:?}");
+                let main_info = super::info(app, uid, None);
+                assert_eq!(main_info.display, global_name);
+                assert_eq!(main_info.prof.unwrap().bio.as_ref(), "Main bio");
+            })
+            .unwrap();
     }
 }

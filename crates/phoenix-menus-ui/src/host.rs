@@ -25,6 +25,10 @@ pub trait MenusHost: AppHost + phoenix_host::SharedHost + phoenix_modals_ui::for
     fn member_roles(&self, guild: Id, user: Id) -> Vec<Id>;
     fn set_member_role(&mut self, guild: Id, user: Id, role: Id, add: bool, cx: &mut Context<Self>);
     fn open_full_profile(&mut self, user: Id, cx: &mut Context<Self>);
+    fn profile_modal_open(&self, _user: Id) -> bool { false }
+    fn profile_modal_view_main(&self, _user: Id) -> Option<bool> { None }
+    fn toggle_profile_modal_view_main(&mut self, _user: Id, _cx: &mut Context<Self>) {}
+    fn share_profile(&mut self, _user: Id, _cx: &mut Context<Self>) {}
     fn shop_look_item(&self, e: &Entity<Self>, user: Id) -> Option<MenuItem>;
     fn user_ignored(&self, user: Id) -> bool;
     fn request_ignore(&mut self, user: Id, cx: &mut Context<Self>);

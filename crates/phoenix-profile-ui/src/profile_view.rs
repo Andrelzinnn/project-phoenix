@@ -95,7 +95,7 @@ fn widget_colors(more: bool) -> widgets::WidgetColors {
 }
 
 pub fn popout_card<H: ProfileViewHost>(app: &H, uid: Id, guild: Option<Id>, cx: &mut Context<H>) -> Div {
-    let theme = app.profile(uid).and_then(|p| p.theme);
+    let theme = app.profile(uid).map(|p| p.for_guild(guild)).and_then(|p| p.theme);
     profile_theme::scoped(theme, || popout_card_inner(app, uid, guild, cx))
 }
 
@@ -247,7 +247,7 @@ fn panel_is_empty_activity<H: ProfileViewHost>(i: &Info, offline: bool, app: &H,
 }
 
 pub fn modal_card<H: ProfileViewHost>(app: &H, uid: Id, guild: Option<Id>, vp: gpui::Size<Pixels>, cx: &mut Context<H>) -> Div {
-    let theme = app.profile(uid).and_then(|p| p.theme);
+    let theme = app.profile(uid).map(|p| p.for_guild(guild)).and_then(|p| p.theme);
     profile_theme::scoped(theme, || modal_card_inner(app, uid, guild, vp, cx))
 }
 

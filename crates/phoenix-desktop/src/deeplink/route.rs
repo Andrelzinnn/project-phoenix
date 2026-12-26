@@ -65,18 +65,16 @@ pub fn open_in_app_link<H: DeepLinkHost>(app: &mut H, url: &str, cx: &mut Contex
 
 pub fn route_when_ready<H: DeepLinkHost>(app: &mut H, t: Target, cx: &mut Context<H>) {
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut opened = false;
-    if route_step(app, &t, 0, &mut opened, cx) == Step::Done {
+    if route_step(app, &t, 0, cx) == Step::Done {
         return;
     }
     cx.spawn(async move |this, cx| {
-        let mut opened = opened;
         for tries in 1..=RETRY_FOR {
             cx.background_executor().timer(RETRY_EVERY).await;
             if GENERATION.load(Ordering::Relaxed) != generation {
                 return;
             }
-            let step = this.update(cx, |a, cx| route_step(a, &t, tries, &mut opened, cx));
+            let step = this.update(cx, |a, cx| route_step(a, &t, tries, cx));
             if !matches!(step, Ok(Step::Wait)) {
                 return;
             }
@@ -85,20 +83,19 @@ pub fn route_when_ready<H: DeepLinkHost>(app: &mut H, t: Target, cx: &mut Contex
     .detach();
 }
 
-fn route_step<H: DeepLinkHost>(app: &mut H, t: &Target, tries: u32, opened: &mut bool, cx: &mut Context<H>) -> Step {
+fn route_step<H: DeepLinkHost>(app: &mut H, t: &Target, tries: u32, cx: &mut Context<H>) -> Step {
     let Target::Channel { guild, channel, message } = *t else { return Step::Done };
     let guild_known = guild.is_none_or(|g| app.guild_known(g));
-    if *opened {
-        let Some(c) = channel.filter(|c| app.sel().channel == Some(*c)) else { return Step::Done };
-        return jump_when_loaded(app, c, message, cx);
-    }
     match channel {
         Some(c) if app.has_channel(c) => {
             app.leave_overlays_for_route();
-            app.open_channel_chat(c, cx);
-            *opened = true;
+            if let Some(m) = message {
+                app.jump_to_message(c, m, cx);
+            } else {
+                app.open_channel_chat(c, cx);
+            }
             cx.notify();
-            jump_when_loaded(app, c, message, cx)
+            Step::Done
         }
         Some(_) if guild.is_some() && guild_known && tries >= GUILD_FALLBACK_AFTER => {
             app.leave_overlays_for_route();
@@ -113,13 +110,4 @@ fn route_step<H: DeepLinkHost>(app: &mut H, t: &Target, tries: u32, opened: &mut
         }
         None => Step::Wait,
     }
-}
-
-fn jump_when_loaded<H: DeepLinkHost>(app: &mut H, channel: Id, message: Option<Id>, cx: &mut Context<H>) -> Step {
-    let Some(m) = message else { return Step::Done };
-    if !app.history_ready(channel) {
-        return Step::Wait;
-    }
-    app.jump_to_message(channel, m, cx);
-    Step::Done
 }

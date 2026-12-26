@@ -754,4 +754,22 @@ mod tests {
         assert!(c.process(&mut f).is_some());
         assert_eq!(c.stats().blocks, 2);
     }
+
+    #[test]
+    fn full_chain_aec3_rnnoise_agc2_improves_snr_and_stays_bounded() {
+        let settings = ChainSettings { echo_cancellation: true, noise_cancellation: true, agc: true, ..ChainSettings::OFF };
+        let r = noise_report(settings, 8);
+        assert!(r.noise_reduction_db() > 8.0, "{r:?}");
+        assert!(r.snr_gain_db() > 4.0, "{r:?}");
+        assert!(r.latency_samples <= BLOCK * 2, "{r:?}");
+
+        let mut chain = InputChain::new(settings, None);
+        let mut voice = vec![0.0f32; RATE as usize];
+        SyntheticVoice::new(115.0, 0xBEEF).fill(&mut voice);
+        for s in &mut voice {
+            *s = (*s * 3.0).clamp(-1.0, 1.0);
+        }
+        chain.process(&mut voice);
+        assert!(voice.iter().all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+    }
 }

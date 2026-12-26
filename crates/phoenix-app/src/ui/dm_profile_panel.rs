@@ -9,7 +9,12 @@ use phoenix_profile_ui::dm_view::DmProfileHost;
 
 const PROFILE_RETRY_DELAY: Duration = Duration::from_secs(30);
 pub(crate) fn ensure_profile(app: &PhoenixApp, uid: Id, cx: &mut Context<PhoenixApp>) {
-    if app.people.profiles.contains_key(&uid) {
+    ensure_profile_for_guild(app, uid, None, cx);
+}
+
+pub(crate) fn ensure_profile_for_guild(app: &PhoenixApp, uid: Id, guild: Option<Id>, cx: &mut Context<PhoenixApp>) {
+    let satisfied = app.people.profiles.get(&uid).is_some_and(|p| guild.is_none() || p.profile_guild == guild);
+    if satisfied {
         return;
     }
     {
@@ -22,7 +27,7 @@ pub(crate) fn ensure_profile(app: &PhoenixApp, uid: Id, cx: &mut Context<Phoenix
         requests.insert(uid, ProfileRequestState::Loading);
     }
     let owner = app.me.id;
-    let fut = app.backend.user_profile(uid, None);
+    let fut = app.backend.user_profile(uid, guild);
     cx.spawn(async move |this, cx| {
         let result = fut.await;
         let failed = result.is_err();
@@ -33,7 +38,7 @@ pub(crate) fn ensure_profile(app: &PhoenixApp, uid: Id, cx: &mut Context<Phoenix
             match result {
                 Ok(profile) => {
                     app.people.profile_requests.borrow_mut().remove(&uid);
-                    app.people.profiles.entry(uid).or_insert(profile);
+                    app.people.profiles.insert(uid, profile);
                 }
                 Err(_) => {
                     app.people.profile_requests.borrow_mut().insert(uid, ProfileRequestState::Failed(Instant::now()));

@@ -179,8 +179,21 @@ pub fn privacy_body(v: &VoiceUi, mono: &'static str) -> AnyElement {
         .into_any_element()
 }
 
+pub fn audio_diag_rows(d: &phoenix_voice::audio::AudioDiagnostics) -> Vec<(SharedString, String)> {
+    let chain = if d.chain.is_empty() { "—".to_owned() } else { d.chain.clone() };
+    let mut rows = vec![(t!("voice.audio_processing"), chain)];
+    if d.avg_block_us > 0.0 {
+        rows.push((t!("voice.dsp_load"), format!("{:.1}% ({:.0} µs)", d.load_pct, d.avg_block_us)));
+    }
+    if let Some(erle) = d.erle_db {
+        rows.push((t!("voice.echo_erle"), format!("{erle:.1} dB")));
+    }
+    rows
+}
+
 pub fn connection_body(v: &VoiceUi) -> AnyElement {
     let history: Vec<u32> = v.ping_history.iter().copied().collect();
+    let diag = phoenix_voice_session::call::audio_diagnostics();
     div()
         .flex()
         .flex_col()
@@ -194,5 +207,32 @@ pub fn connection_body(v: &VoiceUi) -> AnyElement {
         .child(div().h(z(1.)).my(z(4.)).bg(c(Palette::DIVIDER)))
         .child(stat(t!("voice.server"), dash(v.endpoint.clone())))
         .child(stat(t!("voice.encryption"), dash(v.mode.clone())))
+        .children(audio_diag_rows(&diag).into_iter().map(|(label, value)| stat(label, value)))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_diag_rows_format_idle_and_active_stats() {
+        let idle = phoenix_voice::audio::AudioDiagnostics::default();
+        let rows = audio_diag_rows(&idle);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, "—");
+
+        let active = phoenix_voice::audio::AudioDiagnostics {
+            chain: "aec3+rnnoise+agc2".into(),
+            avg_block_us: 420.0,
+            load_pct: 4.2,
+            latency_ms: 10.0,
+            erle_db: Some(18.5),
+        };
+        let rows = audio_diag_rows(&active);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].1, "aec3+rnnoise+agc2");
+        assert_eq!(rows[1].1, "4.2% (420 µs)");
+        assert_eq!(rows[2].1, "18.5 dB");
+    }
 }

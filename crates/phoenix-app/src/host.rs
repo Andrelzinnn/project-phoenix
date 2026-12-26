@@ -663,6 +663,30 @@ impl phoenix_menus_ui::host::MenusHost for PhoenixApp {
         self.open_profile_modal(user, cx);
     }
 
+    fn profile_modal_open(&self, user: Id) -> bool {
+        self.people.modal == Some(user)
+    }
+
+    fn profile_modal_view_main(&self, user: Id) -> Option<bool> {
+        (self.people.modal == Some(user))
+            .then(|| self.sel.guild.filter(|&g| self.has_server_profile(user, g)).map(|_| self.people.modal_view_main))
+            .flatten()
+    }
+
+    fn toggle_profile_modal_view_main(&mut self, user: Id, cx: &mut Context<Self>) {
+        self.people.modal_view_main = !self.people.modal_view_main;
+        let guild = (!self.people.modal_view_main).then_some(self.sel.guild).flatten();
+        ui::dm_profile_panel::ensure_profile_for_guild(self, user, guild, cx);
+        cx.notify();
+    }
+
+    fn share_profile(&mut self, user: Id, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("https://discord.com/users/{}", user.0)));
+        let msg = crate::t!("profile.link_copied");
+        self.parity_toast(msg.clone(), cx);
+        crate::ui::a11y::announce(msg, false);
+    }
+
     fn shop_look_item(&self, e: &gpui::Entity<Self>, user: Id) -> Option<ui::context_menu::MenuItem> {
         ui::shop_look::menu_item(self, e, user)
     }

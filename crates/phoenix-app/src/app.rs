@@ -440,7 +440,9 @@ impl PhoenixApp {
         }
         if cached {
             crate::commands::state::apply_read_mark(self, id, cx);
-            self.restore_chat_position(id, cx);
+            if !self.chat.pending_jump.is_some_and(|(c, _)| c == id) {
+                self.restore_chat_position(id, cx);
+            }
             if stale {
                 self.backend.prefetch_messages(id);
             }

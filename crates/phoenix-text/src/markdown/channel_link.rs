@@ -43,9 +43,11 @@ pub struct UrlMatch {
     pub message: Option<u64>,
 }
 
-const HOSTS: [&str; 7] = [
+const HOSTS: [&str; 9] = [
     "discord.com",
+    "www.discord.com",
     "discordapp.com",
+    "www.discordapp.com",
     "canary.discord.com",
     "canary.discordapp.com",
     "ptb.discord.com",
@@ -117,17 +119,27 @@ pub fn match_url(rest: &str) -> Option<UrlMatch> {
 }
 
 fn thread_url(rest: &str, mut at: usize, guild: u64) -> Option<UrlMatch> {
-    let mut ids = Vec::new();
-    for _ in 0..2 {
-        let seg = rest[at..].strip_prefix('/')?;
-        let n = digits(seg);
-        if n == 0 {
-            return None;
-        }
-        ids.push(id(&seg[..n])?);
-        at += 1 + n;
+    let seg = rest[at..].strip_prefix('/')?;
+    let n = digits(seg);
+    if n == 0 {
+        return None;
     }
-    Some(UrlMatch { len: at, guild: Some(guild), channel: Some(ids[0]), message: Some(ids[1]) })
+    let thread = id(&seg[..n])?;
+    at += 1 + n;
+    let message = if let Some(seg) = rest[at..].strip_prefix('/') {
+        let n = digits(seg);
+        if n > 0 {
+            let msg = id(&seg[..n])?;
+            at += 1 + n;
+            Some(msg)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    at += query_len(&rest[at..]);
+    Some(UrlMatch { len: at, guild: Some(guild), channel: Some(thread), message })
 }
 
 struct Label {
@@ -294,10 +306,13 @@ mod tests {
         let u = "https://discord.com/channels/1/10/99";
         assert_eq!(m(u), Some((u.len(), Some(1), Some(10), Some(99))));
         assert_eq!(m("https://ptb.discordapp.com/channels/@me/30"), Some((42, None, Some(30), None)));
+        assert_eq!(m("https://www.discord.com/channels/1/10/99"), Some((40, Some(1), Some(10), Some(99))));
+        assert_eq!(m("https://www.discordapp.com/channels/1/10/99"), Some((43, Some(1), Some(10), Some(99))));
         assert_eq!(m("https://discord.com/channels/1/10/99/extra").map(|x| x.0), Some(u.len()));
         assert_eq!(m("https://discord.com/channels/1/10?summaryId=5").map(|x| x.0), Some(45));
         assert_eq!(m("https://discord.com/channels/1/2/threads/3/4"), Some((44, Some(1), Some(3), Some(4))));
-        assert_eq!(m("https://discord.com/channels/1/2/threads/3"), None);
+        assert_eq!(m("https://discord.com/channels/1/2/threads/3"), Some((42, Some(1), Some(3), None)));
+        assert_eq!(m("https://discord.com/channels/1/2/threads/3?foo=1"), Some((48, Some(1), Some(3), None)));
         assert_eq!(m("https://discord.com/channels/1/shop"), None);
         assert_eq!(m("http://discord.com/channels/1/10"), None);
         assert_eq!(m("https://example.com/channels/1/10"), None);

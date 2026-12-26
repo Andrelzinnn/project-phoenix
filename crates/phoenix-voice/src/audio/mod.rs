@@ -41,6 +41,15 @@ pub const STREAM_DEFAULT_VOLUME: f32 = 0.18;
 
 pub type InputWatchHook = dyn Fn(bool) + Send + Sync;
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioDiagnostics {
+    pub chain: String,
+    pub avg_block_us: f32,
+    pub load_pct: f32,
+    pub latency_ms: f32,
+    pub erle_db: Option<f32>,
+}
+
 pub struct AudioControl {
     muted: AtomicBool,
     deafened: AtomicBool,
@@ -65,6 +74,7 @@ pub struct AudioControl {
     input_detected: AtomicU8,
     input_detected_once: AtomicBool,
     input_watch: Mutex<Option<Arc<InputWatchHook>>>,
+    diagnostics: Mutex<AudioDiagnostics>,
     #[cfg(feature = "opus")]
     mic_tests: AtomicU32,
 }
@@ -95,6 +105,7 @@ impl Default for AudioControl {
             input_detected: AtomicU8::new(0),
             input_detected_once: AtomicBool::new(false),
             input_watch: Mutex::new(None),
+            diagnostics: Mutex::new(AudioDiagnostics::default()),
             #[cfg(feature = "opus")]
             mic_tests: AtomicU32::new(0),
         }
@@ -270,6 +281,12 @@ impl AudioControl {
     pub fn set_input_watch(&self, hook: Option<Arc<InputWatchHook>>) {
         *lock(&self.input_watch) = hook;
     }
+    pub fn diagnostics(&self) -> AudioDiagnostics {
+        lock(&self.diagnostics).clone()
+    }
+    pub fn set_diagnostics(&self, d: AudioDiagnostics) {
+        *lock(&self.diagnostics) = d;
+    }
     #[cfg(feature = "opus")]
     fn mic_test_active(&self) -> bool {
         self.mic_tests.load(Ordering::Relaxed) != 0
@@ -293,5 +310,59 @@ mod tests {
         c.set_priority_speaker(3, true);
         c.clear_priority_speakers();
         assert_eq!(c.priority_gain(2), 1.0);
+    }
+
+    #[test]
+    fn user_and_stream_volume_clamp_and_interact_with_priority_and_mute() {
+        let c = AudioControl::default();
+        assert_eq!(c.user_volume(10), 1.0);
+        c.set_user_volume(10, -0.5);
+        assert_eq!(c.user_volume(10), 0.0);
+        c.set_user_volume(10, 3.0);
+        assert_eq!(c.user_volume(10), 2.0);
+        c.set_user_volume(10, 1.5);
+        assert_eq!(c.track_gain(10), 1.5);
+
+        c.set_priority_speaker(99, true);
+        assert!((c.track_gain(10) - 1.5 * PRIORITY_SPEAKER_DUCKING).abs() < 1e-6);
+
+        let stream_track = 10 | STREAM_USER_BIT;
+        assert_eq!(c.track_gain(stream_track), STREAM_DEFAULT_VOLUME);
+        c.set_stream_volume(10, 5.0);
+        assert_eq!(c.track_gain(stream_track), 2.0);
+        c.set_stream_volume(10, -1.0);
+        assert_eq!(c.track_gain(stream_track), 0.0);
+        c.set_stream_volume(10, 0.75);
+        c.set_stream_muted(10, true);
+        assert_eq!(c.track_gain(stream_track), 0.0);
+        c.set_stream_muted(10, false);
+        assert_eq!(c.track_gain(stream_track), 0.75);
+    }
+
+    #[test]
+    fn gate_ptt_and_gain_controls_clamp_values() {
+        let c = AudioControl::default();
+        assert!(c.gate_automatic());
+        c.set_gate(Some(-140.0));
+        assert!(!c.gate_automatic());
+        assert_eq!(c.gate_threshold_db(), -100.0);
+        c.set_gate(Some(12.0));
+        assert_eq!(c.gate_threshold_db(), 0.0);
+        c.set_gate(Some(-38.0));
+        assert_eq!(c.gate_threshold_db(), -38.0);
+        c.set_gate(None);
+        assert!(c.gate_automatic());
+        assert_eq!(c.gate_threshold_db(), -38.0);
+
+        c.set_ptt_release_ms(5000);
+        assert_eq!(c.ptt_release_ms(), 2000);
+        c.set_input_gain(-1.0);
+        assert_eq!(c.input_gain(), 0.0);
+        c.set_input_gain(4.0);
+        assert_eq!(c.input_gain(), 2.0);
+        c.set_output_gain(-0.2);
+        assert_eq!(c.output_gain(), 0.0);
+        c.set_output_gain(2.5);
+        assert_eq!(c.output_gain(), 2.0);
     }
 }

@@ -112,6 +112,8 @@ impl DeepLinkHost for PhoenixApp {
 
     fn leave_overlays_for_route(&mut self) {
         self.parity.inbox.open = false;
+        self.people.close_overlays();
+        self.chat.pins = None;
         crate::ui::discovery::close();
     }
 
@@ -151,5 +153,82 @@ impl DeepLinkHost for PhoenixApp {
             }
             cx.notify();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::{app::PhoenixApp, backend::Backend, mock::MockBackend, model::ChannelKind};
+
+    #[gpui::test]
+    fn cross_channel_message_link_switches_channel_and_flashes_message(cx: &mut gpui::TestAppContext) {
+        let backend = Arc::new(MockBackend::synchronous());
+        let ready = futures::executor::block_on(backend.login(crate::backend::Credentials::Token("x".into()))).unwrap();
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|w, cx| PhoenixApp::new(backend.clone(), w, cx));
+        let (target_ch, target_msg) = window
+            .update(cx, |app, _, cx| {
+                app.apply_ready(ready, cx);
+                let g = app.guilds[0].id;
+                let text: Vec<_> = app.guild_channels[&g].iter().copied().filter(|c| app.channels[c].kind == ChannelKind::Text).collect();
+                let target_ch = text[1];
+                let msgs = futures::executor::block_on(backend.load_messages(target_ch, None, 20)).unwrap();
+                let target_msg = msgs[0].id;
+                app.select_guild(Some(g), cx);
+                app.select_channel(text[0], cx);
+                let url = format!("https://discord.com/channels/{}/{}/{}", g.0, target_ch.0, target_msg.0);
+                assert!(super::open_in_app_link(app, &url, cx));
+                (target_ch, target_msg)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |app, _, _| {
+                assert_eq!(app.sel.channel, Some(target_ch));
+                assert_eq!(app.chat.flash, Some(target_msg));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn jumping_to_message_in_detached_target_channel_still_flashes_target(cx: &mut gpui::TestAppContext) {
+        let backend = Arc::new(MockBackend::synchronous());
+        let ready = futures::executor::block_on(backend.login(crate::backend::Credentials::Token("x".into()))).unwrap();
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|w, cx| PhoenixApp::new(backend.clone(), w, cx));
+        let (target_ch, target_msg) = window
+            .update(cx, |app, _, cx| {
+                use crate::ui::chat::state::ChatActionsHost;
+
+                app.apply_ready(ready, cx);
+                let g = app.guilds[0].id;
+                let text: Vec<_> = app.guild_channels[&g].iter().copied().filter(|c| app.channels[c].kind == ChannelKind::Text).collect();
+                let target_ch = text[1];
+                let msgs = futures::executor::block_on(backend.load_messages(target_ch, None, 50)).unwrap();
+                let older = msgs[0].clone();
+                let target_msg = msgs.last().unwrap().id;
+                let rendered = app.render_msg(&older, None);
+                let e = app.messages.entry(target_ch).or_default();
+                e.loaded_once = true;
+                e.loading = false;
+                e.detached = true;
+                e.msgs = vec![older];
+                e.rendered = vec![rendered];
+
+                app.select_guild(Some(g), cx);
+                app.select_channel(text[0], cx);
+                ChatActionsHost::jump_to_message(app, target_ch, target_msg, cx);
+                (target_ch, target_msg)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |app, _, _| {
+                assert_eq!(app.sel.channel, Some(target_ch));
+                assert_eq!(app.chat.flash, Some(target_msg));
+            })
+            .unwrap();
     }
 }
