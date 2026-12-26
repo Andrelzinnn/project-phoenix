@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*};
-use phoenix_backend::backend::{AccountStatus, BackendError};
+use phoenix_backend::backend::AccountStatus;
 use phoenix_theme::z;
 use phoenix_ui_kit::controls::{BtnKind, button};
 
@@ -19,10 +19,7 @@ fn close_action<H: LoginHost>(cx: &mut Context<H>) -> phoenix_ui_kit::modal::Act
 
 fn form<H: LoginHost>(app: &H, window: &Window, cx: &mut Context<H>) -> gpui::Div {
     let err: Option<&str> = app.login().error.as_ref().map(AsRef::<str>::as_ref);
-    let (err_login, err_password) = match err.and_then(BackendError::field_errors) {
-        Some(fields) => fields,
-        None => (err, err),
-    };
+    let (err_login, err_password, err_global) = login::split_error(err);
     let reveal = login::reveal_button(app.login_ui().reveal_password, cx);
     div()
         .flex_1()
@@ -52,6 +49,7 @@ fn form<H: LoginHost>(app: &H, window: &Window, cx: &mut Context<H>) -> gpui::Di
                         .child(login::text_link("addacct-forgot", phoenix_i18n::t!("login.forgot")).on_click(|_, _, cx| cx.open_url("https://discord.com/login"))),
                 ),
         )
+        .children(login::error_line(err_global))
 }
 
 pub fn render<H: LoginHost>(app: &H, window: &mut Window, cx: &mut Context<H>) -> AnyElement {

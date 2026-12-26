@@ -154,6 +154,13 @@ pub fn reveal_button<H: LoginHost>(revealed: bool, cx: &mut Context<H>) -> AnyEl
         .into_any_element()
 }
 
+pub(crate) fn split_error(err: Option<&str>) -> (Option<&str>, Option<&str>, Option<&str>) {
+    match err.and_then(phoenix_backend::backend::BackendError::field_errors) {
+        Some((login, password)) => (login, password, None),
+        None => (None, None, err),
+    }
+}
+
 pub fn render<H: LoginHost>(app: &H, window: &mut Window, cx: &mut Context<H>) -> AnyElement {
     if let Some(form) = app.login_ui().register.as_ref()
         && !app.login().with_token
@@ -173,10 +180,7 @@ pub fn render<H: LoginHost>(app: &H, window: &mut Window, cx: &mut Context<H>) -
         };
     }
     let err: Option<&str> = app.login().error.as_ref().map(AsRef::<str>::as_ref);
-    let (err_login, err_password) = match err.and_then(phoenix_backend::backend::BackendError::field_errors) {
-        Some(fields) => fields,
-        None => (err, err),
-    };
+    let (err_login, err_password, err_global) = split_error(err);
     let header = div()
         .flex()
         .flex_col()
@@ -238,12 +242,13 @@ pub fn render<H: LoginHost>(app: &H, window: &mut Window, cx: &mut Context<H>) -
                     .children(error_line(err_password)),
             )
             .child(
-                div().mt(z(4.)).mb(z(20.)).flex().child(
+                div().mt(z(4.)).mb(if err_global.is_some() { z(8.) } else { z(20.) }).flex().child(
                     text_link("login-forgot", phoenix_i18n::t!("login.forgot"))
                         .tag(|| "login-forgot".into())
                         .on_click(|_, _, cx| cx.open_url("https://discord.com/login")),
                 ),
             )
+            .children(error_line(err_global).map(|el| div().mb(z(16.)).child(el)))
     };
     let submit = div()
         .id("login-btn")
@@ -528,4 +533,26 @@ pub fn account_status<H: LoginHost>(app: &H, status: phoenix_backend::backend::A
         )
         .child(div().w_full().flex().flex_col().child(button).child(restore))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_error;
+    use phoenix_backend::backend::BackendError;
+
+    #[test]
+    fn split_error_separates_field_and_global_errors() {
+        assert_eq!(split_error(None), (None, None, None));
+
+        let both = BackendError::fields(Some("bad user".into()), Some("bad pass".into()));
+        assert_eq!(split_error(Some(&both.0)), (Some("bad user"), Some("bad pass"), None));
+
+        let only_pw = BackendError::fields(None, Some("required".into()));
+        assert_eq!(split_error(Some(&only_pw.0)), (None, Some("required"), None));
+
+        assert_eq!(
+            split_error(Some("HTTP 403: internal network error (code 40333)")),
+            (None, None, Some("HTTP 403: internal network error (code 40333)"))
+        );
+    }
 }
