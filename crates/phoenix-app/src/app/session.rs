@@ -98,6 +98,7 @@ impl PhoenixApp {
         self.vc.voice_channel = None;
         self.vc.joining_voice_channel = None;
         self.vc.voice_taken_elsewhere = None;
+        self.parity.call_ringing.clear();
         self.switcher = None;
         self.chat = Default::default();
         self.lists.guild_list.reset(0);

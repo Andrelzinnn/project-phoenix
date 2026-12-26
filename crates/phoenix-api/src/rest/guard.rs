@@ -359,6 +359,14 @@ impl GuardedWrite {
         write(Method::POST, format!("/channels/{channel}/call/ring"), Some(json!({ "recipients": null })))
     }
 
+    pub fn ring_call_user(channel: u64, user: u64) -> Self {
+        write(Method::POST, format!("/channels/{channel}/call/ring"), Some(json!({ "recipients": [user.to_string()] })))
+    }
+
+    pub fn stop_ringing_user(channel: u64, user: u64) -> Self {
+        write(Method::POST, format!("/channels/{channel}/call/stop-ringing"), Some(json!({ "recipients": [user.to_string()] })))
+    }
+
     pub fn batch_channel_update(guild: u64, body: Value) -> Self {
         write(Method::PATCH, format!("/guilds/{guild}/channels"), Some(body))
     }
@@ -566,6 +574,10 @@ mod tests {
         );
         let ring = GuardedWrite::ring_call(9);
         assert_eq!((ring.method, ring.path.as_str(), ring.body), (Method::POST, "/channels/9/call/ring", Some(json!({ "recipients": null }))));
+        let ring_u = GuardedWrite::ring_call_user(9, 42);
+        assert_eq!((ring_u.method, ring_u.path.as_str(), ring_u.body), (Method::POST, "/channels/9/call/ring", Some(json!({ "recipients": ["42"] }))));
+        let stop_u = GuardedWrite::stop_ringing_user(9, 42);
+        assert_eq!((stop_u.method, stop_u.path.as_str(), stop_u.body), (Method::POST, "/channels/9/call/stop-ringing", Some(json!({ "recipients": ["42"] }))));
         let game = GuardedWrite::accept_game_friend(3, 4);
         assert_eq!((game.method, game.path.as_str(), game.body), (Method::PUT, "/users/@me/game-relationships/3/4", Some(json!({ "type": 1 }))));
         let drop = GuardedWrite::remove_game_relationship(3, 4);

@@ -175,6 +175,264 @@ pub fn split_access_units(buf: &mut Vec<u8>, out: &mut Vec<Vec<u8>>) {
     buf.drain(..last);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HwH264Encoder {
+    Vaapi,
+    Nvenc,
+    Amf,
+    Mf,
+    VideoToolbox,
+}
+
+impl HwH264Encoder {
+    pub fn ffmpeg_name(self) -> &'static str {
+        match self {
+            Self::Vaapi => "h264_vaapi",
+            Self::Nvenc => "h264_nvenc",
+            Self::Amf => "h264_amf",
+            Self::Mf => "h264_mf",
+            Self::VideoToolbox => "h264_videotoolbox",
+        }
+    }
+
+    fn from_env(val: &str) -> Option<Self> {
+        match val.to_ascii_lowercase().as_str() {
+            "vaapi" | "h264_vaapi" => Some(Self::Vaapi),
+            "nvenc" | "h264_nvenc" => Some(Self::Nvenc),
+            "amf" | "h264_amf" => Some(Self::Amf),
+            "mf" | "h264_mf" => Some(Self::Mf),
+            "videotoolbox" | "h264_videotoolbox" => Some(Self::VideoToolbox),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EncoderSupport {
+    pub h264_hw: Option<HwH264Encoder>,
+    pub libx264: bool,
+    pub libvpx: bool,
+}
+
+pub fn parse_encoder_list_for(out: &str, platform: &str, vaapi_device_present: bool) -> EncoderSupport {
+    let mut e = EncoderSupport::default();
+    let mut found_vaapi = false;
+    let mut found_nvenc = false;
+    let mut found_amf = false;
+    let mut found_mf = false;
+    let mut found_vt = false;
+    for line in out.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(flags), Some(name)) = (parts.next(), parts.next()) else { continue };
+        if !flags.starts_with('V') {
+            continue;
+        }
+        match name {
+            "libx264" => e.libx264 = true,
+            "libvpx" => e.libvpx = true,
+            "h264_vaapi" => found_vaapi = true,
+            "h264_nvenc" => found_nvenc = true,
+            "h264_amf" => found_amf = true,
+            "h264_mf" => found_mf = true,
+            "h264_videotoolbox" => found_vt = true,
+            _ => {}
+        }
+    }
+    e.h264_hw = match platform {
+        "linux" => {
+            if found_vaapi && vaapi_device_present {
+                Some(HwH264Encoder::Vaapi)
+            } else if found_nvenc {
+                Some(HwH264Encoder::Nvenc)
+            } else {
+                None
+            }
+        }
+        "windows" => {
+            if found_nvenc {
+                Some(HwH264Encoder::Nvenc)
+            } else if found_amf {
+                Some(HwH264Encoder::Amf)
+            } else if found_mf {
+                Some(HwH264Encoder::Mf)
+            } else {
+                None
+            }
+        }
+        "macos" => found_vt.then_some(HwH264Encoder::VideoToolbox),
+        _ => None,
+    };
+    e
+}
+
+pub fn parse_encoder_list(out: &str) -> EncoderSupport {
+    let vaapi_dev = std::path::Path::new("/dev/dri/renderD128").exists();
+    parse_encoder_list_for(out, std::env::consts::OS, vaapi_dev)
+}
+
+pub fn encoder_support() -> &'static EncoderSupport {
+    static S: OnceLock<EncoderSupport> = OnceLock::new();
+    S.get_or_init(|| {
+        ffmpeg_command()
+            .args(["-hide_banner", "-encoders"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| parse_encoder_list(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_default()
+    })
+}
+
+pub fn selected_hw_h264() -> Option<HwH264Encoder> {
+    match std::env::var("PHOENIX_VIDEO_HWENCODE") {
+        Ok(v) if v.is_empty() || v == "none" || v == "0" => None,
+        Ok(v) => HwH264Encoder::from_env(&v),
+        Err(_) => encoder_support().h264_hw,
+    }
+}
+
+pub fn h264_encode_args(config: &VideoEncoderConfig, hw: Option<HwH264Encoder>) -> Vec<String> {
+    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error"].into_iter().map(String::from).collect();
+    if hw == Some(HwH264Encoder::Vaapi) {
+        a.extend(["-vaapi_device".into(), "/dev/dri/renderD128".into()]);
+    }
+    a.extend([
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "-s".into(),
+        format!("{}x{}", config.width, config.height),
+        "-r".into(),
+        config.fps.to_string(),
+        "-i".into(),
+        "-".into(),
+    ]);
+    let profile = match config.h264_profile.unwrap_or(H264Profile::ConstrainedBaseline) {
+        H264Profile::ConstrainedBaseline => "baseline",
+        H264Profile::Main => "main",
+    };
+    let gop = config.keyframe_interval.max(1).to_string();
+    match hw {
+        None => {
+            a.extend([
+                "-c:v".into(),
+                "libx264".into(),
+                "-preset".into(),
+                "ultrafast".into(),
+                "-tune".into(),
+                "zerolatency".into(),
+                "-profile:v".into(),
+                profile.into(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-bf".into(),
+                "0".into(),
+                "-g".into(),
+                gop,
+            ]);
+            a.extend(x264_rate_args(config));
+            a.extend([
+                "-x264-params".into(),
+                format!("aud=1:repeat-headers=1:sliced-threads=0:threads={}", x264_threads(config.width, config.height, config.fps)),
+            ]);
+        }
+        Some(HwH264Encoder::Vaapi) => {
+            let vaapi_profile = if profile == "baseline" { "constrained_baseline" } else { "main" };
+            a.extend([
+                "-vf".into(),
+                "format=nv12,hwupload".into(),
+                "-c:v".into(),
+                "h264_vaapi".into(),
+                "-profile:v".into(),
+                vaapi_profile.into(),
+                "-bf".into(),
+                "0".into(),
+                "-g".into(),
+                gop,
+                "-aud".into(),
+                "1".into(),
+            ]);
+            a.extend(x264_rate_args(config));
+        }
+        Some(HwH264Encoder::Nvenc) => {
+            a.extend([
+                "-c:v".into(),
+                "h264_nvenc".into(),
+                "-preset".into(),
+                "p1".into(),
+                "-tune".into(),
+                "ull".into(),
+                "-rc".into(),
+                "cbr".into(),
+                "-profile:v".into(),
+                profile.into(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-bf".into(),
+                "0".into(),
+                "-g".into(),
+                gop,
+                "-aud".into(),
+                "1".into(),
+            ]);
+            a.extend(x264_rate_args(config));
+        }
+        Some(HwH264Encoder::Amf) => {
+            a.extend([
+                "-c:v".into(),
+                "h264_amf".into(),
+                "-usage".into(),
+                "ultralowlatency".into(),
+                "-profile:v".into(),
+                profile.into(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-bf".into(),
+                "0".into(),
+                "-g".into(),
+                gop,
+                "-aud".into(),
+                "1".into(),
+            ]);
+            a.extend(x264_rate_args(config));
+        }
+        Some(HwH264Encoder::Mf) => {
+            a.extend([
+                "-c:v".into(),
+                "h264_mf".into(),
+                "-rate_control".into(),
+                "cbr".into(),
+                "-pix_fmt".into(),
+                "nv12".into(),
+                "-g".into(),
+                gop,
+            ]);
+            a.extend(x264_rate_args(config));
+        }
+        Some(HwH264Encoder::VideoToolbox) => {
+            a.extend([
+                "-c:v".into(),
+                "h264_videotoolbox".into(),
+                "-realtime".into(),
+                "true".into(),
+                "-profile:v".into(),
+                profile.into(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-bf".into(),
+                "0".into(),
+                "-g".into(),
+                gop,
+            ]);
+            a.extend(x264_rate_args(config));
+        }
+    }
+    a.extend(["-f".into(), "h264".into(), "-".into()]);
+    a
+}
+
 pub struct FfmpegH264 {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -182,6 +440,7 @@ pub struct FfmpegH264 {
     config: VideoEncoderConfig,
     frames: u64,
     pending: AccessUnitQueue,
+    hw: Option<HwH264Encoder>,
 }
 
 #[derive(Default)]
@@ -226,18 +485,20 @@ pub fn x264_rate_args(config: &VideoEncoderConfig) -> Vec<String> {
 
 impl FfmpegH264 {
     pub fn spawn(config: &VideoEncoderConfig) -> Result<Self> {
-        let profile = match config.h264_profile.unwrap_or(H264Profile::ConstrainedBaseline) {
-            H264Profile::ConstrainedBaseline => "baseline",
-            H264Profile::Main => "main",
-        };
+        let hw = selected_hw_h264();
+        match Self::spawn_with(config, hw) {
+            Ok(enc) => Ok(enc),
+            Err(e) if hw.is_some() => {
+                tracing::warn!(encoder = ?hw, error = %e, "ffmpeg hw h264 encoder unavailable, falling back to libx264");
+                Self::spawn_with(config, None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn spawn_with(config: &VideoEncoderConfig, hw: Option<HwH264Encoder>) -> Result<Self> {
         let mut child = ffmpeg_command()
-            .args(["-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
-            .arg(format!("{}x{}", config.width, config.height))
-            .args(["-r", &config.fps.to_string(), "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", profile])
-            .args(["-pix_fmt", "yuv420p", "-bf", "0", "-g", &config.keyframe_interval.max(1).to_string()])
-            .args(x264_rate_args(config))
-            .args(["-x264-params", &format!("aud=1:repeat-headers=1:sliced-threads=0:threads={}", x264_threads(config.width, config.height, config.fps))])
-            .args(["-f", "h264", "-"])
+            .args(h264_encode_args(config, hw))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -269,7 +530,7 @@ impl FfmpegH264 {
                 }
             })
             .map_err(Error::Io)?;
-        Ok(Self { child, stdin, rx, config: config.clone(), frames: 0, pending: AccessUnitQueue::default() })
+        Ok(Self { child, stdin, rx, config: config.clone(), frames: 0, pending: AccessUnitQueue::default(), hw })
     }
 }
 
@@ -291,10 +552,29 @@ impl VideoEncoder for FfmpegH264 {
             return Err(Error::Encoder("frame size changed".into()));
         }
         if force_keyframe && self.frames > 0 {
-            *self = Self::spawn(&self.config)?;
+            let hw = self.hw;
+            *self = match Self::spawn_with(&self.config, hw) {
+                Ok(enc) => enc,
+                Err(e) if hw.is_some() => {
+                    tracing::warn!(encoder = ?hw, error = %e, "ffmpeg hw h264 respawn failed, falling back to libx264");
+                    Self::spawn_with(&self.config, None)?
+                }
+                Err(e) => return Err(e),
+            };
         }
-        let stdin = self.stdin.as_mut().ok_or(Error::Encoder("ffmpeg closed".into()))?;
-        stdin.write_all(&frame.data).map_err(|e| Error::Encoder(format!("ffmpeg write: {e}")))?;
+        let write_res = self.stdin.as_mut().ok_or_else(|| Error::Encoder("ffmpeg closed".into())).and_then(|stdin| {
+            stdin.write_all(&frame.data).map_err(|e| Error::Encoder(format!("ffmpeg write: {e}")))
+        });
+        if let Err(e) = write_res {
+            if self.hw.is_some() {
+                tracing::warn!(encoder = ?self.hw, error = %e, "ffmpeg hw h264 write failed, falling back to libx264");
+                *self = Self::spawn_with(&self.config, None)?;
+                let stdin = self.stdin.as_mut().ok_or_else(|| Error::Encoder("ffmpeg closed".into()))?;
+                stdin.write_all(&frame.data).map_err(|e| Error::Encoder(format!("ffmpeg write: {e}")))?;
+            } else {
+                return Err(e);
+            }
+        }
         self.frames += 1;
         self.pending.submitted(frame.pts_us);
         while let Ok(au) = self.rx.try_recv() {
@@ -308,6 +588,118 @@ impl VideoEncoder for FfmpegH264 {
             self.pending.received(au);
         }
         self.pending.drain()
+    }
+
+    fn set_bitrate(&mut self, bps: u32) -> Result<()> {
+        self.config.bitrate_bps = bps.max(self.config.min_bitrate_bps);
+        Ok(())
+    }
+}
+
+pub fn vp8_is_keyframe(payload: &[u8]) -> bool {
+    payload.first().is_some_and(|b| b & 1 == 0)
+}
+
+pub struct FfmpegVp8 {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    rx: mpsc::Receiver<Vec<u8>>,
+    config: VideoEncoderConfig,
+    frames: u64,
+    pts: VecDeque<u64>,
+    units: VecDeque<Vec<u8>>,
+}
+
+impl FfmpegVp8 {
+    pub fn spawn(config: &VideoEncoderConfig) -> Result<Self> {
+        let mut child = ffmpeg_command()
+            .args(["-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
+            .arg(format!("{}x{}", config.width, config.height))
+            .args(["-r", &config.fps.to_string(), "-i", "-", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8"])
+            .args(["-lag-in-frames", "0", "-error-resilient", "1", "-pix_fmt", "yuv420p"])
+            .args(["-g", &config.keyframe_interval.max(1).to_string()])
+            .args(x264_rate_args(config))
+            .args(["-f", "ivf", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| Error::Encoder(format!("ffmpeg vp8: {e}")))?;
+        let stdin = child.stdin.take();
+        let mut stdout = child.stdout.take().ok_or(Error::Encoder("ffmpeg vp8 stdout".into()))?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("phoenix-vp8-out".into())
+            .spawn(move || {
+                let mut hdr = [0u8; 32];
+                if stdout.read_exact(&mut hdr).is_err() {
+                    return;
+                }
+                let mut fh = [0u8; 12];
+                while stdout.read_exact(&mut fh).is_ok() {
+                    let n = u32::from_le_bytes([fh[0], fh[1], fh[2], fh[3]]) as usize;
+                    if n == 0 || n > 16 * 1024 * 1024 {
+                        break;
+                    }
+                    let mut payload = vec![0u8; n];
+                    if stdout.read_exact(&mut payload).is_err() {
+                        break;
+                    }
+                    if tx.send(payload).is_err() {
+                        return;
+                    }
+                }
+            })
+            .map_err(Error::Io)?;
+        Ok(Self { child, stdin, rx, config: config.clone(), frames: 0, pts: VecDeque::new(), units: VecDeque::new() })
+    }
+
+    fn next_encoded(&mut self, fallback_pts: u64) -> Option<EncodedVideo> {
+        let data = self.units.pop_front()?;
+        let pts_us = self.pts.pop_front().unwrap_or(fallback_pts);
+        Some(EncodedVideo { codec: Codec::Vp8, keyframe: vp8_is_keyframe(&data), data, pts_us })
+    }
+}
+
+impl Drop for FfmpegVp8 {
+    fn drop(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl VideoEncoder for FfmpegVp8 {
+    fn codec(&self) -> Codec {
+        Codec::Vp8
+    }
+
+    fn encode(&mut self, frame: &VideoFrame, force_keyframe: bool) -> Result<Option<EncodedVideo>> {
+        if frame.width != self.config.width || frame.height != self.config.height {
+            return Err(Error::Encoder("frame size changed".into()));
+        }
+        if force_keyframe && self.frames > 0 {
+            *self = Self::spawn(&self.config)?;
+        }
+        let stdin = self.stdin.as_mut().ok_or_else(|| Error::Encoder("ffmpeg vp8 closed".into()))?;
+        stdin.write_all(&frame.data).map_err(|e| Error::Encoder(format!("ffmpeg vp8 write: {e}")))?;
+        self.frames += 1;
+        self.pts.push_back(frame.pts_us);
+        while let Ok(unit) = self.rx.try_recv() {
+            self.units.push_back(unit);
+        }
+        Ok(self.next_encoded(frame.pts_us))
+    }
+
+    fn drain(&mut self) -> Vec<EncodedVideo> {
+        while let Ok(unit) = self.rx.try_recv() {
+            self.units.push_back(unit);
+        }
+        let mut out = Vec::new();
+        while let Some(e) = self.next_encoded(0) {
+            out.push(e);
+        }
+        out
     }
 
     fn set_bitrate(&mut self, bps: u32) -> Result<()> {
@@ -928,5 +1320,55 @@ mod tests {
         assert_eq!(list.last().map(PathBuf::as_path), Some(Path::new("ffmpeg.exe")));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parse_encoder_list_selects_platform_hw_and_libvpx() {
+        let sample = "\
+ V..... libx264              libx264 H.264 / AVC
+ V..... h264_vaapi           H.264/AVC (VAAPI)
+ V..... h264_nvenc           NVIDIA NVENC H.264 encoder
+ V..... h264_amf             AMD AMF H.264 Encoder
+ V..... h264_mf              H264 via MediaFoundation
+ V..... h264_videotoolbox    VideoToolbox H.264 Encoder
+ V..... libvpx               libvpx VP8
+ A..... libopus              libopus Opus
+";
+        let linux_with_dri = parse_encoder_list_for(sample, "linux", true);
+        assert_eq!(linux_with_dri, EncoderSupport { h264_hw: Some(HwH264Encoder::Vaapi), libx264: true, libvpx: true });
+        let linux_no_dri = parse_encoder_list_for(sample, "linux", false);
+        assert_eq!(linux_no_dri.h264_hw, Some(HwH264Encoder::Nvenc));
+        assert_eq!(parse_encoder_list_for(sample, "windows", false).h264_hw, Some(HwH264Encoder::Nvenc));
+        let win_no_nv = " V..... h264_amf AMD\n V..... h264_mf MF\n";
+        assert_eq!(parse_encoder_list_for(win_no_nv, "windows", false).h264_hw, Some(HwH264Encoder::Amf));
+        assert_eq!(parse_encoder_list_for(" V..... h264_mf MF\n", "windows", false).h264_hw, Some(HwH264Encoder::Mf));
+        assert_eq!(parse_encoder_list_for(sample, "macos", false).h264_hw, Some(HwH264Encoder::VideoToolbox));
+        assert!(!parse_encoder_list_for(" A..... libvpx fake audio\n", "linux", true).libvpx);
+    }
+
+    #[test]
+    fn h264_encode_args_match_each_backend() {
+        let cfg = VideoEncoderConfig::new(Codec::H264, 1280, 720, 30, 1_500_000, false);
+        let sw = h264_encode_args(&cfg, None);
+        assert!(sw.windows(2).any(|w| w == ["-c:v", "libx264"]));
+        assert!(sw.contains(&"-x264-params".to_string()));
+        let vaapi = h264_encode_args(&cfg, Some(HwH264Encoder::Vaapi));
+        assert!(vaapi.windows(2).any(|w| w == ["-vaapi_device", "/dev/dri/renderD128"]));
+        assert!(vaapi.windows(2).any(|w| w == ["-c:v", "h264_vaapi"]));
+        assert!(vaapi.windows(2).any(|w| w == ["-profile:v", "constrained_baseline"]));
+        assert!(h264_encode_args(&cfg, Some(HwH264Encoder::Nvenc)).windows(2).any(|w| w == ["-c:v", "h264_nvenc"]));
+        assert!(h264_encode_args(&cfg, Some(HwH264Encoder::Amf)).windows(2).any(|w| w == ["-c:v", "h264_amf"]));
+        assert!(h264_encode_args(&cfg, Some(HwH264Encoder::Mf)).windows(2).any(|w| w == ["-c:v", "h264_mf"]));
+        assert!(h264_encode_args(&cfg, Some(HwH264Encoder::VideoToolbox)).windows(2).any(|w| w == ["-c:v", "h264_videotoolbox"]));
+    }
+
+    #[test]
+    fn vp8_keyframe_bit_and_ivf_header() {
+        assert!(vp8_is_keyframe(&[0x10, 0x00, 0x00]));
+        assert!(!vp8_is_keyframe(&[0x11, 0x00, 0x00]));
+        assert!(!vp8_is_keyframe(&[]));
+        let hdr = ivf_header(Codec::Vp8, 320, 180).unwrap();
+        assert_eq!(&hdr[0..4], b"DKIF");
+        assert_eq!(&hdr[8..12], b"VP80");
     }
 }

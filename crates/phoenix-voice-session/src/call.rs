@@ -522,6 +522,7 @@ fn stop_camera(st: &mut State) {
         std::thread::spawn(move || c.stop());
     }
     if let Some(r) = st.running.as_ref() {
+        r.conn.forward_bitrate_target(None);
         r.conn.video(phoenix_voice::connection::VideoOut::Stop);
     }
 }
@@ -567,6 +568,7 @@ fn start_camera(st: &mut State) {
     match phoenix_voice::media::camera::Camera::start(input, w, h, fps, move |e| sink.video(phoenix_voice::connection::VideoOut::Frame(e))) {
         Ok(c) => {
             conn.forward_keyframe_requests(c.keyframe_flag());
+            conn.forward_bitrate_target(Some(c.bitrate_target()));
             watch_first_frame(c.preview.clone());
             st.camera = Some(c);
         }
@@ -1219,6 +1221,7 @@ fn stop_own_stream(st: &mut State, reason: Option<String>) {
         let _ = gw.stream_delete(k);
     }
     if let Some(c) = o.conn.as_ref() {
+        c.forward_bitrate_target(None);
         c.video(phoenix_voice::connection::VideoOut::Stop);
         c.close();
     }
@@ -1385,6 +1388,7 @@ fn start_capture(st: &mut State) {
     match phoenix_voice::media::camera::Camera::start_with(input, w, h, fps, bitrate, false, move |e| sink.video(phoenix_voice::connection::VideoOut::Frame(e))) {
         Ok(c) => {
             conn.forward_keyframe_requests(c.keyframe_flag());
+            conn.forward_bitrate_target(Some(c.bitrate_target()));
             o.capture = Some(c);
         }
         Err(e) => {

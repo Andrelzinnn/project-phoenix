@@ -2,7 +2,7 @@ use std::io::Read;
 use std::process::{Child, Stdio};
 #[cfg(unix)]
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -204,6 +204,7 @@ pub const WARMUP_KEYFRAME_AFTER: Duration = Duration::from_secs(1);
 pub struct Camera {
     stop: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
+    bitrate_target: Arc<AtomicU32>,
     reconfig: Arc<Mutex<Option<CaptureParams>>>,
     thread: Option<JoinHandle<()>>,
     pub preview: Preview,
@@ -328,6 +329,7 @@ impl Camera {
         let CaptureParams { width, height, fps, bitrate } = params;
         let stop = Arc::new(AtomicBool::new(false));
         let keyframe = Arc::new(AtomicBool::new(false));
+        let bitrate_target = Arc::new(AtomicU32::new(0));
         let reconfig: Arc<Mutex<Option<CaptureParams>>> = Arc::new(Mutex::new(None));
         let preview: Preview = Arc::new(Mutex::new(None));
         let cfg = VideoEncoderConfig::new(Codec::H264, width, height, fps, bitrate, screen);
@@ -336,7 +338,7 @@ impl Camera {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let needs_reader = input.reads_device();
         let initial_reader = if needs_reader { Some(DeviceReader::open(&input, width, height, fps)?) } else { None };
-        let (s2, r2, p2, k2) = (stop.clone(), reconfig.clone(), preview.clone(), keyframe.clone());
+        let (s2, r2, p2, k2, b2) = (stop.clone(), reconfig.clone(), preview.clone(), keyframe.clone(), bitrate_target.clone());
         let thread = std::thread::Builder::new()
             .name("phoenix-camera".into())
             .spawn(move || {
@@ -365,6 +367,7 @@ impl Camera {
                 let mut next = Instant::now();
                 let mut first = true;
                 let mut last_key = Instant::now();
+                let mut last_bwe_reconfig = Instant::now();
                 let mut warmup_key = true;
                 let trace = std::env::var_os("PHOENIX_VOICE_TRACE").is_some();
                 let mut meter = (Instant::now(), 0u32, 0u32, Duration::ZERO, 0u64, 0u32);
@@ -389,6 +392,23 @@ impl Camera {
                                 warmup_key = true;
                             }
                             Err(e) => tracing::warn!(error = %e, "camera: reconfigure failed"),
+                        }
+                    }
+                    let target_bps = b2.swap(0, Ordering::Relaxed);
+                    if target_bps > 0 {
+                        if let Err(e) = enc.set_bitrate(target_bps) {
+                            tracing::debug!(error = %e, "camera: set_bitrate failed");
+                        }
+                        let diff = target_bps.abs_diff(current.bitrate);
+                        if diff >= (current.bitrate / 7).max(50_000) && last_bwe_reconfig.elapsed() >= Duration::from_secs(3) {
+                            let new_cfg = VideoEncoderConfig::new(Codec::H264, current.width, current.height, current.fps, target_bps, screen);
+                            if let Ok(new_enc) = factory(&new_cfg) {
+                                enc = new_enc;
+                                current.bitrate = target_bps;
+                                last_bwe_reconfig = Instant::now();
+                                first = true;
+                                warmup_key = true;
+                            }
                         }
                     }
                     let frame = match (live, device.as_mut()) {
@@ -466,7 +486,7 @@ impl Camera {
             .map_err(Error::Io)?;
         #[cfg(windows)]
         ready_rx.recv().map_err(|e| Error::Encoder(e.to_string()))??;
-        Ok(Self { stop, keyframe, reconfig, thread: Some(thread), preview })
+        Ok(Self { stop, keyframe, bitrate_target, reconfig, thread: Some(thread), preview })
     }
 
     pub fn reconfigure(&self, width: u32, height: u32, fps: u32, bitrate: u32) {
@@ -477,6 +497,10 @@ impl Camera {
 
     pub fn keyframe_flag(&self) -> Arc<AtomicBool> {
         self.keyframe.clone()
+    }
+
+    pub fn bitrate_target(&self) -> Arc<AtomicU32> {
+        self.bitrate_target.clone()
     }
 
     pub fn stop(mut self) {

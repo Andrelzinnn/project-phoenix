@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
@@ -120,6 +120,7 @@ enum Cmd {
     KeyFrame(u64),
     Priority(bool),
     KeyframeSink(Arc<AtomicBool>),
+    BitrateSink(Option<Arc<AtomicU32>>),
 }
 
 #[derive(Clone)]
@@ -150,6 +151,10 @@ impl VoiceConnection {
 
     pub fn forward_keyframe_requests(&self, flag: Arc<AtomicBool>) {
         let _ = self.tx.send(Cmd::KeyframeSink(flag));
+    }
+
+    pub fn forward_bitrate_target(&self, target: Option<Arc<AtomicU32>>) {
+        let _ = self.tx.send(Cmd::BitrateSink(target));
     }
 }
 
@@ -238,6 +243,7 @@ struct VideoTx {
     history: RtxHistory,
     packetizer: crate::rtp::h264::H264Packetizer,
     base: u32,
+    bwe: crate::bwe::BitrateController,
 }
 
 pub const RTX_HISTORY: usize = 1024;
@@ -664,6 +670,7 @@ async fn run(
     let mut priority = false;
     let mut connected = false;
     let mut keyframe_sink: Option<Arc<AtomicBool>> = None;
+    let mut bitrate_sink: Option<Arc<AtomicU32>> = None;
     let sound_log = std::env::var_os("PHOENIX_SOUND_LOG").is_some();
     let started = Instant::now();
 
@@ -820,6 +827,11 @@ async fn run(
                                     }
                                     VideoFeedback::Nack(lost) => {
                                         stats.video_nacks_received += 1;
+                                        if let Some(bps) = vt.bwe.on_nack_burst(lost.len(), Instant::now())
+                                            && let Some(target) = bitrate_sink.as_ref()
+                                        {
+                                            target.store(bps, Ordering::Relaxed);
+                                        }
                                         let Some(rtx) = vt.rtx.as_mut() else { continue };
                                         for p in vt.history.retransmit(rtx, &lost) {
                                             match m.socket.send_rtp(&p).await {
@@ -829,6 +841,12 @@ async fn run(
                                         }
                                     }
                                 }
+                            }
+                            if let Some((_, frac, _)) = rtp::rtcp::report_blocks(&r).into_iter().find(|(ssrc, ..)| *ssrc == m.video_ssrc)
+                                && let Some(bps) = vt.bwe.on_receiver_report(frac, Instant::now())
+                                && let Some(target) = bitrate_sink.as_ref()
+                            {
+                                target.store(bps, Ordering::Relaxed);
                             }
                         }
                         if let Some(m) = media.as_ref()
@@ -1017,6 +1035,7 @@ async fn run(
                 }
                 Some(Cmd::KeyFrame(user)) => vrx.request_keyframe(user),
                 Some(Cmd::KeyframeSink(flag)) => keyframe_sink = Some(flag),
+                Some(Cmd::BitrateSink(target)) => bitrate_sink = target,
                 Some(Cmd::Priority(on)) => {
                     if on != priority && !cfg.info.stream {
                         priority = on;
@@ -1044,9 +1063,13 @@ async fn run(
                                 history: RtxHistory::default(),
                                 packetizer: crate::rtp::h264::H264Packetizer::new(),
                                 base: rand::random(),
+                                bwe: crate::bwe::BitrateController::new((bitrate / 5).max(150_000), bitrate, bitrate),
                             });
                         }
                         VideoOut::Update { width, height, fps, bitrate, source_resolution } => {
+                            if let Some(vt) = m.video.as_mut() {
+                                vt.bwe.set_bounds((bitrate / 5).max(150_000), bitrate);
+                            }
                             if let Some(p) = m.video_state.update(width, height, fps, bitrate, source_resolution) {
                                 gw.video(&p)?;
                             }

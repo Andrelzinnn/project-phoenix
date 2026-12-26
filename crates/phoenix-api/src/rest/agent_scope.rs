@@ -244,6 +244,7 @@ mod tests {
             (Method::PUT, "/recipients/1"),
             (Method::PUT, "/voice-status"),
             (Method::POST, "/call/ring"),
+            (Method::POST, "/call/stop-ringing"),
             (Method::DELETE, "/messages/42/../.."),
             (Method::DELETE, "/messages/abc"),
             (Method::POST, "/send-soundboard-sound"),

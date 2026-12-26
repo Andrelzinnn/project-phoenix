@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::codec::{self, Codec, LocalCapabilities, VideoEncoderConfig};
 use crate::dave::frame::FrameEncryptor;
@@ -62,6 +63,7 @@ struct VideoStream {
     rtp: RtpSender,
     keyframe_pending: bool,
     dave: Option<FrameEncryptor>,
+    bwe: crate::bwe::BitrateController,
 }
 
 #[derive(Debug, Default)]
@@ -152,6 +154,7 @@ impl VideoSessionManager {
             params,
             packetizer: AnyPacketizer::for_codec(codec)?,
             rtp: RtpSender::new(ssrcs.ssrc, codec.payload_type()),
+            bwe: crate::bwe::BitrateController::new(config.min_bitrate_bps, config.bitrate_bps, config.bitrate_bps),
             config,
             encoder,
             keyframe_pending: true,
@@ -187,7 +190,8 @@ impl VideoSessionManager {
         for (kind, st) in self.streams.iter_mut() {
             let b = if *kind == StreamKind::Camera { c } else { s };
             st.config.bitrate_bps = b;
-            if let Err(e) = st.encoder.set_bitrate(b) {
+            let effective = st.bwe.set_bounds(st.config.min_bitrate_bps.min(b), b);
+            if let Err(e) = st.encoder.set_bitrate(effective) {
                 tracing::warn!(?kind, error = %e, "set_bitrate failed");
             }
         }
@@ -199,13 +203,43 @@ impl VideoSessionManager {
         }
     }
 
+    pub fn on_rtcp_loss(&mut self, ssrc: u32, fraction_lost: u8, now: Instant) -> Option<u32> {
+        for (kind, s) in self.streams.iter_mut() {
+            if s.ssrcs.ssrc == ssrc {
+                let next = s.bwe.on_receiver_report(fraction_lost, now)?;
+                s.config.bitrate_bps = next;
+                if let Err(e) = s.encoder.set_bitrate(next) {
+                    tracing::warn!(?kind, error = %e, "set_bitrate failed");
+                }
+                return Some(next);
+            }
+        }
+        None
+    }
+
     pub fn handle_feedback(&mut self, fb: &Feedback) {
-        if let Feedback::Pli { media_ssrc } = fb {
-            for s in self.streams.values_mut() {
-                if s.ssrcs.ssrc == *media_ssrc {
-                    s.keyframe_pending = true;
+        match fb {
+            Feedback::Pli { media_ssrc } | Feedback::Fir { media_ssrc } => {
+                for s in self.streams.values_mut() {
+                    if s.ssrcs.ssrc == *media_ssrc {
+                        s.keyframe_pending = true;
+                    }
                 }
             }
+            Feedback::Nack { media_ssrc, lost } => {
+                let now = Instant::now();
+                for (kind, s) in self.streams.iter_mut() {
+                    if s.ssrcs.ssrc == *media_ssrc
+                        && let Some(next) = s.bwe.on_nack_burst(lost.len(), now)
+                    {
+                        s.config.bitrate_bps = next;
+                        if let Err(e) = s.encoder.set_bitrate(next) {
+                            tracing::warn!(?kind, error = %e, "set_bitrate failed");
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -299,5 +333,25 @@ fn packetize(s: &mut VideoStream, data: &[u8], max: usize) -> Result<Vec<Vec<u8>
             Some(d) => p.packetize(&d.encrypt(codec, data)?, max),
             None => p.packetize(data, max),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::mock::MockEncoderFactory;
+
+    #[test]
+    fn rtcp_loss_adapts_stream_bitrate() {
+        let caps = LocalCapabilities { hw_av1_encoder: false, h264_encoder: true, vp8_encoder: true, decoders: vec![Codec::H264] };
+        let factory = Arc::new(MockEncoderFactory::default());
+        let mut mgr = VideoSessionManager::new(caps, vec![Codec::H264], factory, 2_000_000);
+        let ssrcs = StreamSsrcs { ssrc: 111, rtx_ssrc: 112 };
+        let params = StreamParams { width: 1280, height: 720, fps: 30 };
+        mgr.start(StreamKind::Camera, ssrcs, params).unwrap();
+        let t0 = Instant::now();
+        let reduced = mgr.on_rtcp_loss(111, 64, t0).expect("heavy loss reduces bitrate");
+        assert!(reduced < 2_000_000);
+        assert_eq!(mgr.on_rtcp_loss(999, 64, t0 + std::time::Duration::from_secs(5)), None);
     }
 }

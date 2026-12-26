@@ -120,14 +120,58 @@ pub struct VoiceItems {
     pub mods: Vec<MenuItem>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmRingAction {
+    Ring(Id),
+    StopRinging(Id),
+}
+
+pub fn dm_ring_action(in_dm_call: Option<Id>, user: Id, me: Id, in_voice: bool, ringing: bool) -> Option<DmRingAction> {
+    let dm = in_dm_call?;
+    if user == me || in_voice {
+        return None;
+    }
+    Some(if ringing { DmRingAction::StopRinging(dm) } else { DmRingAction::Ring(dm) })
+}
+
 pub fn voice_items(app: &PhoenixApp, user: Id, guild: Option<Id>, e: &Ent) -> VoiceItems {
     let mut out = VoiceItems::default();
+    let me = user == app.me.id;
+    let f = crate::ui::voice_panel::flags(user);
+    if guild.is_none()
+        && let Some(dm) = app.vc.voice_channel.filter(|c| app.channels.get(c).is_some_and(|ch| ch.guild.is_none()))
+    {
+        let in_call = app.parity.call_users.get(&dm).is_some_and(|u| u.contains(&user));
+        if in_call {
+            if f.stream && !me {
+                out.watch = Some(item(e, crate::t!("voice.watch_stream"), move |a, cx| {
+                    let key = crate::voice::stream::key(None, dm.0, user.0);
+                    crate::ui::voice_row::watch_from_sidebar(a, key, cx);
+                }));
+            }
+            return out;
+        } else if crate::ui::inbox::dm_recipients(app, dm).contains(&user) {
+            let ringing = app.parity.call_ringing.get(&dm).is_some_and(|r| r.contains(&user));
+            match dm_ring_action(Some(dm), user, app.me.id, in_call, ringing) {
+                Some(DmRingAction::Ring(ch)) => {
+                    out.mods.push(item(e, crate::t!("call.ring_user"), move |a, cx| {
+                        a.blocked_write(crate::actions::guard::GuardedWrite::ring_call_user(ch.0, user.0), cx);
+                    }));
+                }
+                Some(DmRingAction::StopRinging(ch)) => {
+                    out.mods.push(item(e, crate::t!("call.stop_ringing_user"), move |a, cx| {
+                        a.blocked_write(crate::actions::guard::GuardedWrite::stop_ringing_user(ch.0, user.0), cx);
+                    }));
+                }
+                None => {}
+            }
+            return out;
+        }
+    }
     let Some(vc) = app.channels.values().find(|c| c.kind != ChannelKind::Category && c.guild.is_some() && c.voice_users.contains(&user)).map(|c| (c.id, c.guild)) else {
         return out;
     };
-    let me = user == app.me.id;
     let g = guild.or(vc.1);
-    let f = crate::ui::voice_panel::flags(user);
     if f.stream && !me {
         out.watch = Some(item(e, crate::t!("voice.watch_stream"), move |a, cx| {
             let key = crate::voice::stream::key(vc.1.map(|g| g.0), vc.0.0, user.0);
@@ -219,4 +263,21 @@ pub fn is_admin(app: &PhoenixApp, guild: Id, user: Id) -> bool {
             .and_then(|v| v.first())
             .and_then(|ch| app.backend.member_permissions(*ch, user))
             .is_some_and(|p| p & super::ADMINISTRATOR != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dm_ring_action_handles_self_voice_and_ring_states() {
+        let dm = Id(99);
+        let me = Id(1);
+        let peer = Id(2);
+        assert_eq!(dm_ring_action(None, peer, me, false, false), None);
+        assert_eq!(dm_ring_action(Some(dm), me, me, false, false), None);
+        assert_eq!(dm_ring_action(Some(dm), peer, me, true, false), None);
+        assert_eq!(dm_ring_action(Some(dm), peer, me, false, false), Some(DmRingAction::Ring(dm)));
+        assert_eq!(dm_ring_action(Some(dm), peer, me, false, true), Some(DmRingAction::StopRinging(dm)));
+    }
 }

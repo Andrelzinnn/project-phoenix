@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod bwe;
 pub mod capture_guard;
 pub mod codec;
 pub mod connection;
